@@ -2360,6 +2360,30 @@ sleep 30
                     return fail(QStringLiteral("duosteam-run MANGOHUD_CONFIG missing 'fps_limit_method=late' for --fps 60"));
                 }
 
+                // Verify Wave 13 Tear-Free Locked 40 FPS mode (--fps 40): forces MAILBOX + tearFree=True + syncInterval=0 + early pacer
+                QJsonObject fps40Obj;
+                dryGame.launchCfg.graphicsBackend = GraphicsBackend::DxvkMainline;
+                dryGame.launchCfg.fpsCap = FpsCap::Fps40;
+                dryGame.launchCfg.mangohudEnabled = false;
+                const QStringList fps40Args = SteamDeckWindow::buildRunnerArguments(dryGame, cfg, deck.m_liveTelemetryFile, lib.account());
+                if (!runDryRun(fps40Args, fps40Obj, dryErr))
+                    return fail(dryErr);
+                const QJsonObject fps40Env = fps40Obj.value(QStringLiteral("env")).toObject();
+                const QString fps40Dxvk = fps40Env.value(QStringLiteral("DXVK_CONFIG")).toString();
+                const QString fps40Mh = fps40Env.value(QStringLiteral("MANGOHUD_CONFIG")).toString();
+                if (fps40Env.value(QStringLiteral("MESA_VK_WSI_PRESENT_MODE")).toString() != QLatin1String("mailbox") ||
+                    !fps40Dxvk.contains(QLatin1String("dxgi.tearFree = True")) ||
+                    !fps40Dxvk.contains(QLatin1String("dxgi.syncInterval = 0")) ||
+                    !fps40Mh.contains(QLatin1String("fps_limit=40")) ||
+                    !fps40Mh.contains(QLatin1String("fps_limit_method=early"))) {
+                    return fail(QStringLiteral("duosteam-run Tear-Free 40 FPS dry-run mismatch: present=%1 dxvk='%2' mh='%3'")
+                                    .arg(fps40Env.value(QStringLiteral("MESA_VK_WSI_PRESENT_MODE")).toString(),
+                                         fps40Dxvk, fps40Mh));
+                }
+                if (fpsCapLabel(FpsCap::Fps40) != QLatin1String("40 FPS (Tear-Free)")) {
+                    return fail(QStringLiteral("fpsCapLabel(Fps40) mismatch: %1").arg(fpsCapLabel(FpsCap::Fps40)));
+                }
+
                 // Verify native-arm64-godot3 dry-run when ARM64 Godot 3 runner is installed
                 if (QFileInfo::exists(QStringLiteral("/opt/duosteam/arm64-godot3/godot3-runner"))) {
                     const QString gDir = tempRoot.filePath(QStringLiteral("Godot3Game"));

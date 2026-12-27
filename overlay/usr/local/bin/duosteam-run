@@ -57,6 +57,7 @@ LEDGER_DXVK_SHADOW_SCALE=""
 PW_QUANTUM_EXPLICIT="0"
 if [ -n "${PIPEWIRE_LATENCY:-}" ] || [ -n "${DUOSTEAM_PW_QUANTUM:-}" ]; then PW_QUANTUM_EXPLICIT="1"; fi
 LEDGER_PW_QUANTUM=""
+LEDGER_SCHED_WORKER_CPUS=""
 PW_QUANTUM_FORCED="0"
 DXVK_DISABLE_MSAA=""
 LEDGER_DXVK_DISABLE_MSAA=""
@@ -511,6 +512,11 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     LEDGER_PW_QUANTUM="${lline#PWQ=}"
                 fi
                 ;;
+            SWK=*)
+                if [ -n "${lline#SWK=}" ]; then
+                    LEDGER_SCHED_WORKER_CPUS="${lline#SWK=}"
+                fi
+                ;;
             DNOMSAA=*)
                 if [ -n "${lline#DNOMSAA=}" ]; then
                     LEDGER_DXVK_DISABLE_MSAA="${lline#DNOMSAA=}"
@@ -618,6 +624,10 @@ try:
                 dc = g["dxvkConfig"].strip()
                 if dc:
                     print("DXVK=" + dc)
+            if "schedWorkerCpus" in g and isinstance(g["schedWorkerCpus"], str):
+                swk = g["schedWorkerCpus"].strip()
+                if swk:
+                    print("SWK=" + swk)
             if "dxvkMaxFrameLatency" in g and isinstance(g["dxvkMaxFrameLatency"], int) and g["dxvkMaxFrameLatency"] > 0:
                 print("DMFL=" + str(g["dxvkMaxFrameLatency"]))
             if "dxvkMaxFrameRate" in g and isinstance(g["dxvkMaxFrameRate"], int) and g["dxvkMaxFrameRate"] > 0:
@@ -2880,6 +2890,7 @@ PY
     if [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ]; then
         if [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then
             RENV["DUO_SCHED_DXVK_PIN"]="${DUO_SCHED_DXVK_PIN:-1}"
+            RENV["DUO_SCHED_SHADER_A53"]="${DUO_SCHED_SHADER_A53:-1}"
         fi
         if [ "$D3D9_MAX_HEIGHT_EXPLICIT" = "1" ] && [ -n "${DUO_D3D9_MAX_HEIGHT:-}" ]; then
             RENV["DUO_D3D9_MAX_HEIGHT"]="$DUO_D3D9_MAX_HEIGHT"
@@ -3105,7 +3116,40 @@ elif { [ "$EFF_FPS_CAP" = "0" ] || [ -z "$EFF_FPS_CAP" ]; } && [ -n "$LEDGER_DXV
     # automatically if MangoHud's implicit Vulkan layer is absent or --env DXVK_FRAME_RATE is passed).
     EFF_FPS_CAP="$LEDGER_DXVK_FRAME_RATE"
 fi
-EFF_FPS_METHOD="${DUOSTEAM_FPS_LIMIT_METHOD:-${LEDGER_FPS_LIMIT_METHOD:-late}}"
+if [ "$EFF_FPS_CAP" = "40" ]; then
+    EFF_FPS_METHOD="${DUOSTEAM_FPS_LIMIT_METHOD:-${LEDGER_FPS_LIMIT_METHOD:-early}}"
+    # Wave 13 Tear-Free Locked 40 FPS Mode (DSI-1 59.812 Hz):
+    # On Vulkan/DXVK, force Wayland/XWayland MAILBOX atomic vblank scanout (overriding any
+    # uncapped "immediate" ledger mode so 40 FPS NEVER tears, while syncInterval=0 + tearFree=True
+    # avoids FIFO's 60->30 Hz half-rate cliff). Paired with MangoHud early 25.0 ms zero-spin pacing.
+    if [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ] || [ "$GPU_MODE" = "wined3d-vk" ]; then
+        if [ "$WSI_PRESENT_EXPLICIT" = "0" ]; then
+            RENV["MESA_VK_WSI_PRESENT_MODE"]="mailbox"
+        fi
+        if [ -n "${RENV[DXVK_CONFIG]:-}" ]; then
+            RENV["DXVK_CONFIG"]="$(python3 - "${RENV[DXVK_CONFIG]}" "dxgi.syncInterval = 0; dxgi.tearFree = True; d3d9.presentInterval = 0" <<'PY' 2>/dev/null || printf '%s; dxgi.syncInterval = 0; dxgi.tearFree = True; d3d9.presentInterval = 0' "${RENV[DXVK_CONFIG]}"
+import sys
+order = []
+vals = {}
+for chunk in sys.argv[1:]:
+    for seg in chunk.split(";"):
+        seg = seg.strip()
+        if not seg or "=" not in seg:
+            continue
+        k, v = seg.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if k:
+            if k not in vals:
+                order.append(k)
+            vals[k] = v
+print("; ".join(f"{k} = {vals[k]}" for k in order))
+PY
+)"
+        fi
+    fi
+else
+    EFF_FPS_METHOD="${DUOSTEAM_FPS_LIMIT_METHOD:-${LEDGER_FPS_LIMIT_METHOD:-late}}"
+fi
 MH_VK_LAYER_PRESENT="0"
 if [ -f /usr/share/vulkan/implicit_layer.d/MangoHud.aarch64.json ]; then
     MH_VK_LAYER_PRESENT="1"
@@ -3236,10 +3280,26 @@ if { [ "$A73_PIN" = "1" ] || [ "$STEAM_MODE" = "real" ]; } && [ "$SCHED_OPT" != 
 fi
 
 # Build final command array
+EFF_SCHED_WRK="${RENV[DUO_SCHED_WORKER_CPUS]:-${DUO_SCHED_WORKER_CPUS:-$LEDGER_SCHED_WORKER_CPUS}}"
+HYBRID_8CORE="0"
+if [ -n "$EFF_SCHED_WRK" ]; then
+    RENV["DUO_SCHED_WORKER_CPUS"]="$EFF_SCHED_WRK"
+    if [[ "$EFF_SCHED_WRK" =~ [0-3] ]]; then
+        HYBRID_8CORE="1"
+        if { [ "$RUNTIME_KIND" = "wine-pe" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ]; } && [ -z "${RENV[DUO_WINE_TOPOLOGY_CPUS]:-}" ]; then
+            RENV["DUO_WINE_TOPOLOGY_CPUS"]="4-7"
+        fi
+    fi
+fi
+
 CMD=()
 if [ "$RUNTIME_KIND" != "3dmark-ipc" ]; then
     if [ "$A73_PIN" = "1" ]; then
-        CMD+=(taskset -c 4-7)
+        if [ "$HYBRID_8CORE" = "1" ]; then
+            CMD+=(taskset -c 0-7)
+        else
+            CMD+=(taskset -c 4-7)
+        fi
         if command -v uclampset >/dev/null 2>&1; then
             CMD+=(uclampset -m 640 --)
         fi

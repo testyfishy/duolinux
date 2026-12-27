@@ -430,7 +430,7 @@ inline int fpsCapValue(FpsCap cap) {
 inline QString fpsCapLabel(FpsCap cap) {
     switch (cap) {
     case FpsCap::Fps30: return QStringLiteral("30 FPS");
-    case FpsCap::Fps40: return QStringLiteral("40 FPS");
+    case FpsCap::Fps40: return QStringLiteral("40 FPS (Tear-Free)");
     case FpsCap::Fps60: return QStringLiteral("60 FPS");
     case FpsCap::FpsOff: return QStringLiteral("Uncapped");
     }

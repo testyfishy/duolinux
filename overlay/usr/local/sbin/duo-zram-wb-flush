@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Write back idle/frozen zram0 pages (e.g. SIGSTOPped Steam CEF) onto HS400 eMMC backing_dev,
+# reclaiming ~1.0-1.5 GiB of physical LPDDR4X RAM for active games without OOM or swap thrashing.
+set -u
+[ -w /sys/block/zram0/writeback ] || exit 0
+BD="$(cat /sys/block/zram0/backing_dev 2>/dev/null || echo none)"
+[ "$BD" != "none" ] && [ -n "$BD" ] || exit 0
+echo all > /sys/block/zram0/idle 2>/dev/null || true
+echo idle > /sys/block/zram0/writeback 2>/dev/null || true
+exit 0

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Attach HS400 eMMC loopback backing device for zram0 writeback before zram-generator sets disksize.
+# Safe no-op if /mnt/duogames/duo-zram-backing.img is absent (e.g. MicroSD rescue boot) or already attached.
+set -u
+IMG="/mnt/duogames/duo-zram-backing.img"
+[ -f "$IMG" ] || exit 0
+[ -w /sys/block/zram0/backing_dev ] || exit 0
+CUR="$(cat /sys/block/zram0/backing_dev 2>/dev/null || echo none)"
+[ "$CUR" = "none" ] || exit 0
+DS="$(cat /sys/block/zram0/disksize 2>/dev/null || echo 0)"
+[ "${DS:-0}" = "0" ] || exit 0
+
+LOOP="$(losetup -j "$IMG" 2>/dev/null | head -n1 | cut -d: -f1 || true)"
+if [ -z "$LOOP" ]; then
+    LOOP="$(losetup --find --show --direct-io=on "$IMG" 2>/dev/null || losetup --find --show "$IMG" 2>/dev/null || true)"
+fi
+if [ -n "$LOOP" ] && [ -b "$LOOP" ]; then
+    echo "$LOOP" > /sys/block/zram0/backing_dev 2>/dev/null || true
+fi
+exit 0

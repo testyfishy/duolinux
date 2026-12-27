@@ -1,0 +1,252 @@
+num,title,load_s,avg_fps,med_fps,low1_fps,p50_ms,p99_ms,sd_ms,pct_60,pct_40,gpu_pct,cpu_pct,rss_mb,swp_mb,game_xruns,bottleneck,recommended_mode,source_run
+1,"A Song of Wastelands, Forests, and Magic",13.7,52.21,52.96,39.82,18.88,25.11,2.0,24.4,100.0,53.8,95.1,1504,113,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),rem50:0
+2,Absolunote,10.7,41.97,48.73,7.71,20.52,129.75,17.48,7.1,95.2,65.1,101.5,1400,393,0,Balanced (3D Stage),40 FPS (Tear-Free),rem50:1
+3,ACUTE,59.5,31.55,32.96,18.9,30.34,52.9,7.82,0.0,23.8,85.5,121.1,601,1268,0,GPU-Bound (Heavy 3D/Effects),30 FPS / 40 FPS (Tear-Free),last4:2
+4,Adolescence,15.5,18.63,18.6,15.95,53.75,62.7,4.26,0.0,0.0,103.8,56.6,907,983,0,GPU-Bound (Heavy Particles/Reflections),30 FPS,rem50:3
+5,AFTER BURNER,13.7,40.1,41.4,29.14,24.15,34.32,3.97,0.0,66.7,91.5,99.6,997,914,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),rem50:4
+6,Ageage Again,18.5,19.51,19.33,15.65,51.72,63.91,6.89,0.0,0.0,104.0,69.4,576,1317,0,GPU-Bound (Heavy Particles/Reflections),30 FPS,rem50:5
+7,Aikotoba,20.0,46.87,47.04,28.01,21.26,35.7,3.42,20.0,94.0,83.9,98.6,1068,810,0,Balanced (3D Stage),40 FPS (Tear-Free),test5:0
+8,Akatsuki Arrival,29.8,26.46,37.83,5.28,26.43,189.39,38.6,6.0,46.0,66.5,127.8,1247,1085,0,Mixed CPU/GPU Stage,30 FPS,test5:1
+9,Alien Alien,42.8,29.49,24.59,20.44,40.67,48.93,11.6,0.0,40.5,90.9,98.7,498,1398,0,GPU-Bound (Heavy Particles/Reflections),30 FPS,rem50:8
+10,Amatsu Kitsune,20.1,21.78,23.82,15.05,41.97,66.45,12.36,0.0,6.0,102.9,52.5,1439,964,0,GPU-Bound (Heavy Particles/Reflections),30 FPS,test5:2
+11,Arifureta Sekai Seifuku,19.0,51.05,52.83,29.73,18.93,33.64,3.11,26.2,95.2,66.0,116.4,698,1257,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),rem50:105
+12,Ashes to Ashes,27.4,56.25,57.85,36.29,17.29,27.55,2.13,76.2,97.6,70.2,105.5,1110,804,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:0
+13,Betty The Liar,12.1,45.2,46.79,23.67,21.37,42.25,4.55,7.1,85.7,87.9,116.8,1323,716,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:1
+14,Beware of the Miku Miku Germs,6.1,48.14,48.29,31.39,20.71,31.86,2.58,9.8,97.6,77.6,104.6,611,1222,0,Balanced (3D Stage),40 FPS (Tear-Free),rem50:13
+15,Black Gold,21.1,49.73,50.66,37.25,19.74,26.84,2.36,14.0,97.7,81.8,106.8,1146,969,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:2
+16,Black★Rock Shooter,29.3,30.9,32.14,14.0,31.11,71.41,12.75,4.7,39.5,37.5,350.3,1155,701,0,CPU-Bound (1080p Video Backdrop),30 FPS,main:202
+17,Blackjack,18.3,49.91,51.82,28.79,19.3,34.74,4.28,31.0,90.5,51.9,119.9,1138,1260,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:4
+18,Bless Your Breath,65.0,47.8,48.16,42.23,20.76,23.68,1.01,0.0,100.0,14.4,83.1,1440,1090,0,Balanced (3D Stage),40 FPS (Tear-Free),main:5
+19,break;down,10.7,50.98,52.5,37.35,19.05,26.77,2.19,19.5,97.6,61.5,91.8,842,1045,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),rem50:18
+20,"Break It, Break It!",27.6,27.62,30.63,19.63,32.65,50.94,10.88,0.0,21.4,87.9,203.5,1396,1221,0,GPU-Bound (Heavy 3D/Effects),30 FPS / 40 FPS (Tear-Free),main:6
+21,BRING IT ON,65.0,50.26,51.02,41.71,19.6,23.97,1.06,0.0,100.0,14.4,77.6,1502,443,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:7
+22,Butterfly on Your Right Shoulder,7.6,50.73,51.79,31.99,19.31,31.26,2.75,23.8,97.6,71.6,92.2,851,1108,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),rem50:21
+23,Butterfly on Your Right Shoulder -39's Giving Day Edition-,6.1,48.14,48.9,37.57,20.45,26.62,2.43,11.9,95.2,83.1,98.1,857,1141,0,Balanced (3D Stage),40 FPS (Tear-Free),rem50:22
+24,Cantarella,15.9,44.05,45.53,24.21,21.96,41.3,4.62,2.4,76.2,88.2,121.6,1105,961,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:9
+25,Cat Food,19.1,48.87,53.07,19.03,18.84,52.54,6.94,23.3,95.3,48.5,105.2,1141,998,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:10
+26,Catch the Wave,31.3,21.95,22.84,12.57,43.79,79.53,13.82,0.0,2.4,36.2,352.9,777,1608,0,CPU-Bound (1080p Video Backdrop),30 FPS,rem50:202
+27,Cendrillon,19.5,20.7,18.88,16.68,52.98,59.94,10.97,0.0,0.0,104.6,70.7,924,1241,0,GPU-Bound (Heavy Particles/Reflections),30 FPS,main:11
+28,Change Me,6.0,48.84,48.88,33.54,20.46,29.82,2.82,19.0,97.6,85.0,103.1,1070,1049,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:12
+29,"Close and Open, Demons and The Dead",6.1,49.09,50.54,34.97,19.78,28.6,2.51,9.5,90.5,75.8,107.4,1066,1045,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:13
+30,Clover♣Club,10.6,51.75,53.27,37.77,18.77,26.47,1.95,14.3,97.6,79.6,105.3,1291,353,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:236
+31,Colorful × Melody,6.0,46.09,46.64,37.47,21.44,26.69,3.03,9.8,85.4,92.7,107.2,1279,420,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:238
+32,Colorful × Sexy,16.1,42.69,43.54,34.59,22.97,28.91,2.91,2.4,78.6,97.8,108.3,969,1154,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:16
+33,Continuing Dream,29.0,36.5,36.02,22.8,27.76,43.87,5.09,0.0,33.3,95.3,111.5,1239,1097,0,GPU-Bound (Heavy 3D/Effects),30 FPS / 40 FPS (Tear-Free),main:17
+34,Dance of Many,18.2,49.51,51.48,32.37,19.42,30.9,2.71,14.0,93.0,71.3,105.7,1523,327,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:18
+35,Dear,13.5,47.42,49.6,23.41,20.16,42.72,4.23,7.1,90.5,78.3,105.0,1304,650,0,Balanced (3D Stage),40 FPS (Tear-Free),main:19
+36,Dear cocoa girls,6.0,51.46,54.24,36.83,18.44,27.15,2.68,42.9,97.6,84.0,98.1,765,1214,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),rem50:35
+37,Decorator,18.0,45.14,45.67,25.9,21.9,38.6,3.36,0.0,92.9,70.3,121.1,1504,251,0,Balanced (3D Stage),40 FPS (Tear-Free),final34:36
+38,Deep Sea City Underground,6.1,48.46,51.42,31.58,19.45,31.66,3.21,9.5,90.5,69.8,110.8,1355,728,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:20
+39,Deep Sea Girl,13.7,43.5,44.95,24.84,22.25,40.27,5.16,7.0,86.0,76.2,111.6,1122,945,0,Balanced (3D Stage),40 FPS (Tear-Free),main:21
+40,Denparadigm,13.8,46.81,46.99,36.33,21.28,27.53,1.83,2.4,95.2,59.8,111.4,1234,889,0,Balanced (3D Stage),40 FPS (Tear-Free),main:22
+41,Disruptive Diva,6.1,52.94,54.3,36.91,18.42,27.09,2.07,42.9,97.6,41.0,88.1,1171,880,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:23
+42,Double Lariat,6.1,50.21,50.71,33.25,19.72,30.07,2.24,14.3,95.2,76.7,103.1,1178,878,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:24
+43,Doubleganger,22.1,19.11,17.84,14.62,56.06,68.42,10.31,0.0,0.0,104.6,75.9,1262,867,0,GPU-Bound (Heavy Particles/Reflections),30 FPS,main:204
+44,Dramaturgy,65.0,47.59,48.58,39.88,20.59,25.07,1.26,0.0,100.0,14.4,83.1,1429,852,0,Balanced (3D Stage),40 FPS (Tear-Free),main:25
+45,Dream-Eating Monochrome Baku,7.6,49.02,49.69,34.99,20.13,28.58,2.81,16.7,95.2,73.7,96.2,1460,400,0,Balanced (3D Stage),40 FPS (Tear-Free),final34:44
+46,Dreamin Chuchu,65.0,47.72,47.86,38.72,20.9,25.83,1.59,2.4,97.6,14.2,83.6,1366,1016,0,Balanced (3D Stage),40 FPS (Tear-Free),main:26
+47,Dreaming Leaf,6.1,53.35,55.44,24.15,18.04,41.41,3.79,50.0,97.6,58.2,108.2,1377,436,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),final34:46
+48,DYE,22.8,47.63,49.84,32.15,20.06,31.1,3.47,14.3,90.5,86.1,101.4,1443,1167,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:27
+49,Electric Angel,6.1,48.24,49.64,33.06,20.15,30.25,2.39,0.0,97.6,70.9,113.0,1213,1173,0,Balanced (3D Stage),40 FPS (Tear-Free),main:28
+50,Electrosaturator,10.7,31.48,33.17,17.33,30.15,57.71,10.13,0.0,26.8,101.7,82.2,1213,1208,0,GPU-Bound (Heavy 3D/Effects),30 FPS / 40 FPS (Tear-Free),main:29
+51,Envy Cat Walk,15.2,35.67,36.24,17.91,27.6,55.82,5.35,0.0,34.9,68.7,238.9,1211,887,0,Mixed CPU/GPU Stage,30 FPS,main:197
+52,Equation+**,17.8,53.47,55.37,36.44,18.06,27.44,2.97,47.6,92.9,76.4,99.2,1500,129,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),final34:51
+53,Erase or Zero,29.7,23.99,25.29,16.39,39.54,61.0,12.21,0.0,4.8,87.9,211.1,1117,1540,0,GPU-Bound (Heavy Particles/Reflections),30 FPS,main:31
+54,Far Away,13.8,55.25,56.04,45.91,17.85,21.78,1.24,59.7,100.0,61.6,107.0,1194,183,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),mat_bal:53
+55,Finder (DSLR remix - re:edit),6.1,52.7,53.43,41.79,18.72,23.93,1.58,28.6,100.0,67.1,103.9,1211,1286,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:32
+56,Fire◎Flower,10.7,50.94,52.22,36.8,19.15,27.17,2.25,21.4,97.6,57.5,98.8,1300,1278,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:33
+57,Francisca,9.2,23.65,24.48,12.31,40.86,81.23,13.95,0.0,11.9,31.8,330.5,1408,1165,0,CPU-Bound (1080p Video Backdrop),30 FPS,main:34
+58,Freely Tomorrow,18.3,45.78,46.12,34.53,21.68,28.96,2.91,0.0,88.4,85.4,108.1,1503,421,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:35
+59,from Y to Y,6.1,54.88,55.58,29.59,17.99,33.79,2.87,50.0,97.6,39.1,89.3,1573,216,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),final34:58
+60,Gaikotsu Gakudan to Riria,18.3,10.65,11.43,4.92,87.5,203.37,49.51,2.3,7.0,79.9,81.8,1237,941,0,Heavy Stage / Load Transition,30 FPS,main:36
+61,Gemini,12.1,53.58,55.77,30.73,17.93,32.54,3.09,59.5,95.2,39.3,93.2,1004,1152,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:37
+62,Ghost Rule,43.7,25.24,25.23,10.77,39.64,92.87,10.64,2.5,10.0,90.5,73.3,800,1472,0,GPU-Bound (Heavy Particles/Reflections),30 FPS,main:38
+63,Gigantic Girl,9.1,52.72,52.25,41.15,19.14,24.3,2.08,39.0,100.0,67.5,99.9,1550,289,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),final34:62
+64,Gizmo,16.8,26.65,48.47,4.46,20.63,224.0,47.08,19.0,76.2,59.4,115.0,835,1458,0,Balanced (3D Stage),40 FPS (Tear-Free),main:39
+65,Glasses,29.0,49.84,52.3,20.7,19.12,48.3,4.99,38.1,97.6,79.0,101.7,758,652,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:40
+66,Glory 3usi9,57.0,34.68,51.39,5.59,19.46,178.78,34.55,31.0,81.0,54.9,100.4,563,1556,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),last3:65
+67,God-Tier Tune,24.4,43.37,45.94,18.3,21.77,54.65,5.58,0.0,83.3,83.7,116.3,1057,643,0,Balanced (3D Stage),40 FPS (Tear-Free),main:41
+68,Gothic and Loneliness ~I'm the very DIVA~,10.6,26.38,27.07,15.06,36.94,66.4,13.39,2.4,19.0,15.8,319.0,840,1142,0,CPU-Bound (1080p Video Backdrop),30 FPS,final34:67
+69,Greenlights Serenade,10.6,24.12,24.56,14.76,40.72,67.74,10.34,0.0,4.8,14.4,315.7,1049,682,0,CPU-Bound (1080p Video Backdrop),30 FPS,main:42
+70,Grumpy Waltz,6.1,49.27,51.39,29.76,19.46,33.6,2.63,2.4,97.6,57.4,98.8,937,691,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:43
+71,Hanamai Tsukuyomi Tan,7.6,51.27,51.06,43.77,19.58,22.85,1.52,14.3,100.0,81.5,102.4,968,706,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:44
+72,Hand in Hand,65.0,18.96,18.64,10.31,53.65,96.97,20.1,2.3,11.4,0.0,0.0,0,0,0,Memory/FARC Outlier (Massive DLC Archive),30 FPS / Standalone Launch,last4:71
+73,"Hello, Worker",18.1,48.5,52.44,26.97,19.07,37.08,4.15,35.7,90.5,86.8,92.7,1027,748,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:45
+74,"*Hello, Planet.",19.7,47.07,48.79,20.92,20.5,47.8,4.59,9.5,97.6,63.3,107.4,814,969,0,Balanced (3D Stage),40 FPS (Tear-Free),main:46
+75,Here Comes Karakasa-san,7.6,48.08,49.44,35.95,20.23,27.81,2.82,11.9,92.9,87.1,99.4,924,879,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:47
+76,HIBANA,26.7,23.6,20.31,9.67,49.23,103.42,16.67,4.8,28.6,80.5,85.6,851,1264,0,Heavy Stage / Load Transition,30 FPS,main:48
+77,Hibikase,10.6,26.65,28.03,9.97,35.68,100.34,12.67,0.0,7.1,15.1,307.7,1088,1016,2,CPU-Bound (1080p Video Backdrop),30 FPS,main:49
+78,High School Days - DIVA EDIT -,19.6,49.74,51.0,28.62,19.61,34.94,3.11,23.8,95.2,78.3,99.8,1300,553,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:50
+79,"Hm? Ah, Yes.",10.6,47.76,48.57,33.39,20.59,29.95,2.35,2.4,95.2,82.9,104.9,1077,526,0,Balanced (3D Stage),40 FPS (Tear-Free),final34:78
+80,Holy Star -2010 DIVA mix-,16.8,48.61,48.48,35.89,20.63,27.87,1.93,4.8,97.6,70.2,103.7,1243,728,0,Balanced (3D Stage),40 FPS (Tear-Free),main:51
+81,How'd It Get To Be Like This?,10.6,54.04,54.05,43.57,18.5,22.95,1.66,38.1,100.0,55.5,92.8,1059,641,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),final34:80
+82,I'll Miku-Miku You♪ (For Reals),6.1,47.77,49.89,22.93,20.05,43.62,4.11,4.8,92.9,71.9,102.9,1196,785,0,Balanced (3D Stage),40 FPS (Tear-Free),main:52
+83,I'm Your Diva,6.1,48.0,48.11,36.55,20.79,27.36,2.82,9.5,95.2,76.2,102.8,1234,768,0,Balanced (3D Stage),40 FPS (Tear-Free),main:53
+84,I Really Do Understand,7.6,50.77,50.9,38.04,19.65,26.29,1.88,16.7,97.6,65.2,105.3,1214,825,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:54
+85,Idol Radio (Game Edit),7.7,50.41,52.07,37.75,19.2,26.49,2.21,16.7,95.2,62.9,105.6,1245,827,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:55
+86,Innocence,6.0,47.94,49.02,30.15,20.4,33.17,2.99,7.1,92.9,74.7,98.3,1198,830,0,Balanced (3D Stage),40 FPS (Tear-Free),main:56
+87,Interviewer,10.6,51.96,51.84,40.67,19.29,24.59,1.87,23.8,100.0,55.9,96.0,1250,836,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:57
+88,Iroha Uta,6.1,47.0,48.42,28.1,20.65,35.58,4.07,21.4,85.7,80.8,96.8,1260,893,0,Balanced (3D Stage),40 FPS (Tear-Free),main:58
+89,Iya Iya Seijin,7.6,48.51,48.61,38.14,20.57,26.22,2.5,16.7,97.6,83.6,101.7,1122,1022,0,Balanced (3D Stage),40 FPS (Tear-Free),main:59
+90,Jaded,10.6,48.96,52.88,30.75,18.91,32.52,3.98,28.6,88.1,90.4,107.4,1187,481,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),rem50:235
+91,Jigsaw Puzzle,10.6,22.21,23.28,12.89,42.96,77.6,15.54,2.4,9.5,13.0,328.8,1534,1043,0,CPU-Bound (1080p Video Backdrop),30 FPS,main:60
+92,JITTERBUG,10.6,22.45,23.23,11.91,43.05,84.0,15.64,0.0,7.1,12.9,324.8,1344,1160,0,CPU-Bound (1080p Video Backdrop),30 FPS,main:61
+93,Jugemu Sequencer,6.1,50.25,50.67,40.77,19.74,24.53,1.69,7.1,100.0,83.9,110.1,1152,1133,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:62
+94,Just Be Friends,9.1,46.68,48.77,22.42,20.5,44.61,4.1,4.8,95.2,79.8,105.5,1214,994,0,Balanced (3D Stage),40 FPS (Tear-Free),main:63
+95,Kagamine HachiHachi Flower Fight,48.0,23.26,43.58,5.32,22.95,188.01,53.67,7.0,72.1,49.2,136.5,419,1112,0,Balanced (3D Stage),40 FPS (Tear-Free),last3:94
+96,Karakuri Pierrot,26.0,30.68,33.74,19.18,29.63,52.13,7.83,0.0,4.8,104.0,99.2,1366,1055,0,GPU-Bound (Heavy 3D/Effects),30 FPS / 40 FPS (Tear-Free),main:64
+97,Kimi Ni,16.7,46.53,47.73,31.72,20.95,31.53,2.96,7.1,88.1,73.3,110.3,1244,1177,0,Balanced (3D Stage),40 FPS (Tear-Free),main:65
+98,Kimi no Taion,25.0,30.97,42.31,17.99,23.63,55.58,11.52,0.0,52.4,88.1,104.6,1220,681,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:66
+99,Kipple Industry Inc.,9.1,44.95,45.91,21.75,21.78,45.98,4.56,7.3,90.2,83.3,94.1,834,980,0,Balanced (3D Stage),40 FPS (Tear-Free),final34:98
+100,Knife,65.0,35.81,36.29,24.42,27.55,40.95,2.89,0.0,14.3,23.5,96.4,1364,765,0,Mixed CPU/GPU Stage,30 FPS,main:68
+101,Knight of Light,6.1,49.65,51.47,31.75,19.43,31.49,3.14,21.4,95.2,51.5,101.0,1027,1119,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:69
+102,Kokoro,6.0,53.55,54.97,27.69,18.19,36.11,3.2,46.3,97.6,81.4,111.0,1088,1023,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:70
+103,"Last Night, Good Night",10.6,49.72,49.77,42.71,20.09,23.41,1.52,11.9,100.0,33.5,92.0,814,950,0,Balanced (3D Stage),40 FPS (Tear-Free),final34:102
+104,Leia,13.6,26.02,27.06,13.45,36.96,74.34,12.01,0.0,7.1,42.2,330.8,1388,1092,0,CPU-Bound (1080p Video Backdrop),30 FPS,main:71
+105,Let Me Lose Myself in The Black Note,19.5,48.44,49.92,28.37,20.03,35.24,3.03,7.1,95.2,62.3,108.7,1422,443,0,Balanced (3D Stage),40 FPS (Tear-Free),main:72
+106,LIKE THE WIND,21.4,43.74,44.66,28.83,22.39,34.68,4.38,7.3,75.6,89.9,108.0,623,1204,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),final34:105
+107,LOL -lots of laugh-,28.1,32.76,48.19,6.88,20.75,145.27,32.77,7.1,88.1,63.1,113.8,1172,950,0,Balanced (3D Stage),40 FPS (Tear-Free),main:73
+108,"Look This Way, Baby",10.6,48.76,49.26,41.49,20.3,24.1,1.88,11.9,100.0,74.7,98.1,877,976,0,Balanced (3D Stage),40 FPS (Tear-Free),final34:107
+109,Love-Colored Ward,6.1,47.53,47.91,35.97,20.87,27.8,3.03,16.7,92.9,78.4,101.1,1112,882,0,Balanced (3D Stage),40 FPS (Tear-Free),main:74
+110,Love-Hate,13.7,33.08,29.82,23.86,33.54,41.91,7.03,4.8,31.0,98.3,95.3,1384,880,0,GPU-Bound (Heavy Particles/Reflections),30 FPS,main:75
+111,Love is War,6.1,47.27,47.37,37.25,21.11,26.84,1.92,0.0,97.6,77.1,108.5,1317,861,0,Balanced (3D Stage),40 FPS (Tear-Free),main:76
+112,Love's note,10.6,48.52,49.17,35.56,20.34,28.12,2.72,14.3,88.1,77.1,101.6,1397,854,0,Balanced (3D Stage),40 FPS (Tear-Free),main:77
+113,Lover's Suicide Oblivion,6.1,45.67,47.5,17.34,21.05,57.68,6.08,9.5,97.6,89.2,101.7,861,1034,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),final34:112
+114,Lucid Dreaming,25.3,45.87,47.51,25.56,21.05,39.12,3.5,2.4,92.9,62.1,104.4,1026,1284,0,Balanced (3D Stage),40 FPS (Tear-Free),main:78
+115,Luka Luka ★ Night Fever,6.1,47.09,47.41,35.22,21.09,28.4,2.58,9.5,92.9,79.3,102.5,1085,1193,0,Balanced (3D Stage),40 FPS (Tear-Free),main:79
+116,Magical Sound Shower,6.1,51.7,50.87,43.41,19.66,23.04,1.89,33.3,100.0,79.2,97.9,1104,1179,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:80
+117,Magnet,10.6,44.27,45.09,34.85,22.18,28.7,2.71,0.0,81.0,85.2,111.5,971,1295,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:81
+118,maigo life,6.1,48.65,49.27,33.87,20.3,29.53,2.89,16.7,95.2,75.7,99.8,1060,1220,0,Balanced (3D Stage),40 FPS (Tear-Free),main:82
+119,Marginal,6.1,49.97,50.34,44.15,19.86,22.65,1.49,14.3,100.0,67.7,103.5,1055,1218,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:83
+120,Master of Puppets,6.1,46.94,45.95,38.72,21.76,25.83,2.32,9.5,95.2,88.3,106.0,1086,1212,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:84
+121,Meiteki Cybernetics,17.8,42.76,42.98,21.85,23.26,45.76,4.12,4.7,90.7,93.4,89.5,926,1347,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:85
+122,Melancholic,9.1,50.03,50.72,37.6,19.72,26.59,3.25,28.6,92.9,88.5,107.7,1037,611,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),rem50:186
+123,Mellow Yellow,25.7,48.64,51.35,34.39,19.47,29.08,2.98,11.9,95.2,63.7,104.1,951,1347,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:87
+124,melody...,19.2,49.37,52.25,16.6,19.14,60.24,6.47,16.7,97.6,71.6,112.4,1036,1358,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:88
+125,Melt,6.1,49.48,51.61,36.08,19.38,27.72,2.85,21.4,92.9,68.8,109.0,1096,1291,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:89
+126,Meteor,16.7,23.74,27.79,10.0,35.99,99.99,18.72,4.8,9.5,43.5,334.9,1424,1327,0,CPU-Bound (1080p Video Backdrop),30 FPS,main:90
+127,Miracle Paint,6.1,45.78,49.27,30.07,20.3,33.25,3.64,7.1,85.7,70.9,102.0,1080,1316,3,Balanced (3D Stage),40 FPS (Tear-Free),main:91
+128,Monochrome∞Blue Sky,6.1,51.66,56.32,28.87,17.75,34.64,4.1,53.5,90.7,38.9,127.9,991,1521,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:92
+129,moon,6.0,45.9,47.34,27.33,21.13,36.59,3.33,2.4,90.5,75.7,106.3,1069,1363,0,Balanced (3D Stage),40 FPS (Tear-Free),main:93
+130,Mousou Sketch,6.1,44.61,46.19,27.92,21.65,35.82,3.79,7.1,83.3,84.9,99.8,1084,1360,0,Balanced (3D Stage),40 FPS (Tear-Free),main:94
+131,Negaposi*Continues,7.6,48.88,49.99,32.05,20.0,31.2,2.74,14.3,92.9,62.0,119.1,1117,1357,0,Balanced (3D Stage),40 FPS (Tear-Free),main:95
+132,NekoMimi Archive,16.7,46.99,47.59,37.9,21.01,26.39,2.01,2.4,97.6,81.6,112.6,1172,1340,0,Balanced (3D Stage),40 FPS (Tear-Free),main:96
+133,NekoMimi Switch,13.8,48.59,49.85,36.23,20.06,27.6,1.99,0.0,97.6,78.8,118.0,1254,509,0,Balanced (3D Stage),40 FPS (Tear-Free),main:97
+134,"Nice To Meet You, Mr. Earthling",19.1,42.38,42.96,31.29,23.28,31.96,3.1,0.0,78.6,86.2,109.2,496,1383,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),final34:133
+135,Nightmare ☆ Party Night,17.1,52.37,53.14,39.97,18.82,25.02,1.84,31.0,100.0,68.4,111.3,1160,742,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:98
+136,No Logic,6.0,45.12,46.32,28.7,21.59,34.85,3.62,4.8,92.9,90.7,105.2,1163,829,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:99
+137,Nostalogic (MEIKO-SAN mix),17.3,42.11,42.05,27.62,23.78,36.2,3.78,2.4,76.2,94.9,107.2,1014,939,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:100
+138,Now Choose,6.1,50.66,53.51,39.38,18.69,25.39,3.03,42.9,100.0,84.1,110.0,1061,886,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:101
+139,Nyanyanyanyanyanyanya!,10.6,48.99,50.52,35.55,19.79,28.13,2.74,11.9,90.5,54.9,112.0,1102,877,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:102
+140,Odds & Ends,10.6,27.32,27.32,21.26,36.6,47.04,4.74,0.0,0.0,43.6,227.4,897,1065,0,CPU-Bound (1080p Video Backdrop),30 FPS,rem50:71
+141,Oha-Yo-del!!,9.2,48.23,49.43,29.22,20.23,34.22,3.01,4.9,95.1,75.4,99.1,788,1120,0,Balanced (3D Stage),40 FPS (Tear-Free),final34:140
+142,On The Rocks,10.7,42.12,42.65,33.06,23.45,30.25,2.49,0.0,78.6,90.7,117.3,911,1192,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:104
+143,One-Sided Love Samba,7.7,51.2,51.76,39.33,19.32,25.42,1.79,11.9,100.0,81.1,114.8,1068,1046,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:105
+144,Ooedo Julianight,10.6,25.34,27.59,12.21,36.24,81.87,13.47,0.0,11.9,13.6,333.5,1291,1040,0,CPU-Bound (1080p Video Backdrop),30 FPS,main:106
+145,Out of Eden,13.4,50.04,50.54,35.79,19.79,27.94,2.0,4.8,95.2,79.3,112.3,1180,1023,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:107
+146,Packaged,9.2,45.38,45.6,19.19,21.93,52.12,5.57,11.9,92.9,85.3,101.9,949,1132,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),rem50:230
+147,Palette,13.6,45.41,47.07,27.44,21.24,36.44,3.18,2.4,92.7,86.1,114.8,1132,1021,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:108
+148,Pane dhiria,6.1,54.83,55.12,43.46,18.14,23.01,1.64,45.2,100.0,73.3,112.5,673,1232,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),final34:147
+149,Paradichlorobenzene,13.8,48.55,49.93,22.93,20.03,43.61,4.28,23.8,95.2,89.7,99.9,1268,1009,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:109
+150,Paris Cinema Girl,13.7,48.92,50.6,27.81,19.76,35.96,3.23,7.1,95.2,68.0,115.6,1181,1164,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:110
+151,Perico Space Shipper,7.7,48.55,52.42,24.92,19.08,40.13,4.25,16.7,92.9,71.2,110.7,1146,1152,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:111
+152,Piano × Forte × Scandal,28.4,24.61,24.54,18.31,40.76,54.61,3.74,0.0,0.0,105.1,70.7,1140,1405,0,GPU-Bound (Heavy Particles/Reflections),30 FPS,main:112
+153,PIANO*GIRL,19.8,54.16,55.87,38.2,17.9,26.18,2.19,57.1,97.6,60.0,104.8,1412,483,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:113
+154,Pink Moon,16.8,25.15,25.32,13.47,39.5,74.23,10.41,0.0,7.1,20.0,311.7,1633,233,0,CPU-Bound (1080p Video Backdrop),30 FPS,main:115
+155,Pinky Swear,10.7,39.64,50.0,13.22,20.0,75.66,14.37,33.3,69.0,39.1,232.3,1027,1056,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:114
+156,Po Pi Po,13.3,49.76,50.9,29.33,19.65,34.09,2.88,12.2,95.1,77.6,109.6,1600,388,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:116
+157,Promise,6.1,46.71,46.59,37.86,21.47,26.41,2.73,16.7,92.9,85.3,116.3,809,1092,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),final34:156
+158,Puzzle,6.1,42.26,41.98,35.63,23.82,28.06,2.02,0.0,83.3,98.4,102.3,1445,551,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:117
+159,Quartet of Multiple Futures -Quartet Theme-,7.6,47.17,48.92,21.39,20.44,46.74,4.46,2.4,95.2,73.4,112.5,1339,644,0,Balanced (3D Stage),40 FPS (Tear-Free),main:118
+160,Rain With A Chance of Sweet*Drops,6.1,51.72,51.85,38.4,19.29,26.04,2.2,33.3,97.6,51.8,103.1,1277,680,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:119
+161,Remote Controller,18.5,41.77,41.49,35.33,24.1,28.3,2.49,2.4,71.4,98.8,107.3,856,1209,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),rem50:212
+162,Requiem for the Phantasma,6.1,49.34,50.61,40.41,19.76,24.75,1.55,0.0,100.0,79.8,122.3,1108,829,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:121
+163,Rin-chan Now!,10.7,42.85,46.03,17.01,21.73,58.78,6.3,0.0,73.8,88.3,124.4,1239,824,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:122
+164,RinRin Signal -Append Mix-,6.1,45.35,45.44,26.79,22.01,37.32,3.61,9.5,90.5,92.7,105.4,1173,821,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:123
+165,ROKI,10.6,28.8,29.04,16.49,34.43,60.63,10.04,4.8,14.3,14.5,334.5,1426,800,0,CPU-Bound (1080p Video Backdrop),30 FPS,main:124
+166,Rolling Girl,25.7,42.17,44.39,24.94,22.53,40.1,3.76,0.0,74.4,71.1,110.7,970,752,0,Balanced (3D Stage),40 FPS (Tear-Free),main:205
+167,Romeo and Cinderella,13.9,47.37,50.5,21.14,19.8,47.31,5.32,19.0,85.7,87.9,101.0,1502,27,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:235
+168,Rosary Pale,6.1,52.37,53.69,36.92,18.63,27.08,2.15,33.3,97.6,57.3,109.5,1214,885,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:126
+169,Roshin Yukai,6.1,49.68,50.54,32.79,19.78,30.5,2.43,9.8,95.1,76.2,113.6,1206,883,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:127
+170,Sadistic.Music∞Factory,10.6,45.2,46.52,35.61,21.49,28.08,2.79,7.1,85.7,86.1,115.5,1284,1021,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:128
+171,Saihate,6.1,47.89,48.5,34.82,20.62,28.72,2.85,9.5,92.9,85.9,106.8,1077,972,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:129
+172,Sakura no Ame,32.3,41.75,40.3,30.37,24.82,32.92,4.03,4.8,61.9,98.3,109.7,1128,969,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:130
+173,"Sayonara, Goodbye",10.6,51.05,52.16,35.89,19.17,27.86,2.28,11.9,92.9,77.4,112.7,1154,956,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:131
+174,Secret Police,16.7,48.91,51.81,31.31,19.3,31.94,3.07,9.5,90.5,83.4,112.9,1506,271,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:132
+175,Sekiranun Graffiti,6.1,48.33,49.14,27.67,20.35,36.15,3.15,7.1,95.2,64.8,113.5,1576,268,0,Balanced (3D Stage),40 FPS (Tear-Free),main:133
+176,Senbonzakura,10.7,31.85,34.08,15.31,29.34,65.3,13.76,16.7,45.2,17.0,316.5,1243,1021,0,CPU-Bound (1080p Video Backdrop),30 FPS,rem50:147
+177,Senbonzakura -F edition-,34.2,28.67,36.47,4.85,27.42,206.03,29.49,7.1,40.5,28.2,166.0,1123,903,0,Mixed CPU/GPU Stage,30 FPS,main:134
+178,shake it!,18.4,16.22,20.48,2.65,48.82,378.03,59.52,2.4,9.5,86.0,84.6,1159,850,0,GPU-Bound (Heavy Particles/Reflections),30 FPS,main:136
+179,SING&SMILE,7.6,28.49,28.65,17.75,34.91,56.32,4.27,0.0,0.0,103.1,102.5,916,1073,0,GPU-Bound (Heavy Particles/Reflections),30 FPS,final34:178
+180,Slump,16.8,23.99,24.56,9.81,40.72,101.89,16.85,0.0,14.3,31.8,339.3,1282,854,0,CPU-Bound (1080p Video Backdrop),30 FPS,main:137
+181,Snowman,24.3,40.17,38.98,31.48,25.65,31.77,3.48,0.0,48.8,98.0,108.2,1281,572,0,GPU-Bound (Heavy 3D/Effects),30 FPS / 40 FPS (Tear-Free),main:138
+182,So Much Loving You★ -DIVA Edit-,6.1,53.33,54.45,39.06,18.37,25.6,2.01,38.1,97.6,68.7,103.7,887,1053,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),final34:181
+183,Soiyassa!!,16.9,47.21,47.28,32.61,21.15,30.67,2.99,19.0,90.5,84.9,112.7,1364,582,0,Balanced (3D Stage),40 FPS (Tear-Free),main:139
+184,Solitude's End,10.7,23.97,26.68,11.59,37.48,86.28,15.87,0.0,7.1,15.6,303.5,1160,711,0,CPU-Bound (1080p Video Backdrop),30 FPS,rem50:192
+185,Solitude's End -extend edition-,15.5,44.75,45.99,26.58,21.74,37.63,4.21,14.3,81.0,93.8,102.7,1011,990,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:141
+186,Song of Eternity -DIVAMIX-,6.1,22.33,23.31,13.05,42.91,76.65,12.9,0.0,2.4,33.1,314.6,1230,881,0,CPU-Bound (1080p Video Backdrop),30 FPS,main:142
+187,Song of Life,6.1,49.4,50.57,31.45,19.78,31.8,3.3,29.3,95.1,78.5,100.6,891,1051,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),final34:186
+188,Sound,6.1,47.63,48.2,32.81,20.75,30.48,2.96,7.1,90.5,79.6,102.0,1073,876,0,Balanced (3D Stage),40 FPS (Tear-Free),main:143
+189,Soundless Voice,10.6,18.12,16.06,12.87,62.28,77.72,15.79,0.0,2.4,50.6,106.0,1071,1167,0,Heavy Stage / Load Transition,30 FPS,main:144
+190,SPiCa -39's Giving Day Edition-,7.6,49.92,51.18,37.92,19.54,26.37,2.04,9.8,97.6,83.1,107.4,936,850,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),rem50:51
+191,Star Story,6.1,48.8,49.88,22.47,20.05,44.51,4.24,9.5,97.6,75.1,115.1,1260,528,0,Balanced (3D Stage),40 FPS (Tear-Free),main:146
+192,Stardust Utopia,16.8,47.29,51.31,28.84,19.49,34.68,3.76,11.9,92.9,83.6,100.8,1306,408,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:147
+193,Starduster,6.1,52.81,54.22,34.0,18.44,29.41,2.11,29.3,97.6,57.7,94.4,890,1048,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),final34:192
+194,StargazeR,10.7,45.36,46.38,29.54,21.56,33.85,3.56,7.1,90.5,81.6,101.1,1285,551,0,Balanced (3D Stage),40 FPS (Tear-Free),main:148
+195,Starlite★Lydian,6.1,49.83,52.3,27.13,19.12,36.86,3.88,38.1,90.5,77.1,97.7,889,1048,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),final34:194
+196,Stay with me,24.9,44.94,47.46,26.89,21.07,37.19,3.65,4.8,85.7,89.8,105.5,1089,820,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),rem50:249
+197,Step Forward,7.7,49.49,50.25,35.15,19.9,28.45,2.71,23.8,97.6,75.6,100.3,1116,769,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:150
+198,Strobo Nights,7.7,51.74,52.93,21.69,18.89,46.11,4.45,35.7,97.6,57.6,94.1,895,1044,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),final34:197
+199,Summer Idol,6.1,45.15,44.82,34.56,22.31,28.94,3.02,9.8,87.8,90.5,107.9,1143,759,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:151
+200,Suna no Wakusei feat. Hatsune Miku,10.6,22.95,25.2,9.26,39.69,107.99,16.21,2.4,7.1,14.7,303.5,1268,753,0,CPU-Bound (1080p Video Backdrop),30 FPS,main:152
+201,Sweet Devil,17.9,44.93,45.56,34.85,21.95,28.69,3.32,9.5,78.6,93.4,101.6,1400,345,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:153
+202,Sweet Magic,18.5,43.53,45.98,32.13,21.75,31.12,4.09,4.8,71.4,82.8,87.9,985,811,0,Balanced (3D Stage),40 FPS (Tear-Free),main:154
+203,SYMPHONIC DIVE - DIVA FT edit -,6.0,50.15,52.87,33.1,18.91,30.21,3.53,41.5,92.7,79.6,97.6,897,1044,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),final34:202
+204,Systematic Love,17.5,50.39,50.81,35.67,19.68,28.04,3.35,39.5,90.7,55.5,110.4,1186,737,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:155
+205,Tell Your World,10.6,49.62,51.31,35.61,19.49,28.08,3.06,32.3,96.8,92.0,101.3,936,559,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),mat_bal:204
+206,Tengaku,41.1,43.62,43.67,33.82,22.9,29.57,2.91,2.4,81.0,96.8,105.1,605,1472,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),rem50:221
+207,Teo,18.3,18.13,18.25,15.28,54.81,65.44,4.75,0.0,0.0,104.5,62.1,892,1082,0,GPU-Bound (Heavy Particles/Reflections),30 FPS,main:158
+208,Terekakushi Shishunki,6.1,43.83,44.24,33.55,22.6,29.8,3.11,4.9,78.0,82.5,93.3,1084,868,0,Balanced (3D Stage),40 FPS (Tear-Free),main:159
+209,That One Second in Slow Motion,9.1,46.17,46.65,36.59,21.43,27.33,2.66,2.4,90.5,46.2,91.3,1112,861,0,Balanced (3D Stage),40 FPS (Tear-Free),main:160
+210,The Disappearance of Hatsune Miku,10.6,44.23,46.36,30.5,21.57,32.78,3.49,4.8,78.6,70.9,101.1,878,1072,0,Balanced (3D Stage),40 FPS (Tear-Free),main:161
+211,The First Sound,10.7,44.29,44.42,30.42,22.51,32.87,3.47,9.5,81.0,73.2,96.0,1070,951,0,Balanced (3D Stage),40 FPS (Tear-Free),main:162
+212,The Intense Voice of Hatsune Miku,16.6,45.62,46.92,33.97,21.31,29.44,2.21,0.0,92.9,45.0,95.5,1188,459,0,Balanced (3D Stage),40 FPS (Tear-Free),main:163
+213,The MMORPG Addict's Anthem,18.1,48.03,49.01,38.91,20.4,25.7,2.29,7.1,95.2,82.6,115.8,962,1039,0,Balanced (3D Stage),40 FPS (Tear-Free),final34:212
+214,The secret garden,10.6,46.34,47.12,34.76,21.22,28.77,2.56,4.8,90.5,72.1,96.6,1117,641,0,Balanced (3D Stage),40 FPS (Tear-Free),main:164
+215,The Snow White Princess is...,6.1,42.08,42.81,33.08,23.36,30.23,3.53,2.4,59.5,87.9,102.8,1082,742,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:165
+216,The Star Maker,7.6,48.33,49.08,29.49,20.37,33.91,2.6,2.4,97.6,62.8,93.3,1105,737,0,Balanced (3D Stage),40 FPS (Tear-Free),main:166
+217,The Two of Us - Futaride,9.1,43.01,45.57,27.16,21.94,36.82,4.16,4.8,73.8,81.5,106.7,1116,753,0,Balanced (3D Stage),40 FPS (Tear-Free),main:167
+218,The World is Mine,6.0,45.15,47.72,22.72,20.95,44.01,4.98,9.3,88.4,72.8,94.2,1058,765,0,Balanced (3D Stage),40 FPS (Tear-Free),main:168
+219,This is the Happiness and Peace of Mind Committee,10.6,40.46,46.89,22.8,21.33,43.87,8.33,11.9,69.0,63.3,107.4,1078,897,0,Balanced (3D Stage),40 FPS (Tear-Free),main:169
+220,Though My Song Has No Form,13.7,47.56,47.0,36.67,21.28,27.27,2.2,9.5,97.6,65.1,110.9,1180,855,0,Balanced (3D Stage),40 FPS (Tear-Free),main:170
+221,Thousand Year Solo (DIVA Edit),16.7,48.45,49.0,37.57,20.41,26.62,2.79,7.0,95.3,63.5,108.7,1550,100,0,Balanced (3D Stage),40 FPS (Tear-Free),main:171
+222,Time Limit,17.0,47.47,48.07,37.97,20.8,26.34,1.84,0.0,97.6,73.1,113.8,1427,407,0,Balanced (3D Stage),40 FPS (Tear-Free),final34:221
+223,Time Machine,23.1,34.74,33.86,28.75,29.53,34.78,3.65,0.0,16.7,96.8,106.7,1357,444,0,GPU-Bound (Heavy 3D/Effects),30 FPS / 40 FPS (Tear-Free),main:172
+224,To the End of Infinity,6.1,42.06,42.84,30.76,23.34,32.51,3.96,4.8,66.7,93.0,104.5,1355,479,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:173
+225,Tokyo Teddy Bear,9.1,44.14,45.95,25.16,21.76,39.74,4.34,7.1,76.2,77.7,98.3,1328,565,0,Balanced (3D Stage),40 FPS (Tear-Free),main:174
+226,Torinokocity,25.2,46.36,46.66,34.89,21.43,28.66,2.47,4.8,95.2,59.5,113.0,1152,806,0,Balanced (3D Stage),40 FPS (Tear-Free),main:175
+227,Transparent Watercolors,7.6,45.19,47.95,32.79,20.85,30.5,3.08,0.0,81.0,73.2,104.9,1138,666,0,Balanced (3D Stage),40 FPS (Tear-Free),main:176
+228,Travel to The Other Side of The Moon,24.9,46.33,47.95,31.28,20.85,31.97,3.5,14.3,88.1,88.8,101.8,1013,841,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:177
+229,Tricolore Airline,17.2,31.96,32.24,26.27,31.01,38.06,3.13,0.0,2.4,103.6,107.5,1648,113,0,GPU-Bound (Heavy 3D/Effects),30 FPS / 40 FPS (Tear-Free),main:178
+230,Two Breaths Walking,12.2,55.09,57.95,21.06,17.26,47.49,4.75,71.4,97.6,48.5,104.2,1053,950,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),rem50:178
+231,Two-Sided Lovers,9.2,48.0,48.19,41.12,20.75,24.32,1.45,2.4,100.0,68.7,123.0,1306,623,0,Balanced (3D Stage),40 FPS (Tear-Free),final34:230
+232,Unhappy Refrain,10.7,39.71,42.95,21.14,23.29,47.31,5.64,0.0,54.8,90.9,104.8,1559,469,0,GPU-Limited (3D Stage),40 FPS (Tear-Free),main:180
+233,Updating My Love List?,10.6,47.67,48.44,36.05,20.64,27.74,2.39,11.9,97.6,30.9,96.1,1498,464,0,Balanced (3D Stage),40 FPS (Tear-Free),main:181
+234,Velvet Arabesque,7.6,49.59,50.9,37.1,19.65,26.96,2.12,9.8,95.1,61.0,103.5,1502,463,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:182
+235,VOC@LOID in Love,24.0,48.54,50.9,31.02,19.65,32.23,3.19,14.3,90.5,82.0,118.5,803,720,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),rem50:234
+236,VOICE -DIVA MIX-,7.6,45.6,46.47,30.0,21.52,33.33,2.82,0.0,92.9,73.3,114.1,1512,480,0,Balanced (3D Stage),40 FPS (Tear-Free),main:183
+237,Weekender Girl,6.1,43.63,44.92,29.63,22.26,33.75,3.77,2.4,88.1,79.2,97.0,1549,492,0,Balanced (3D Stage),40 FPS (Tear-Free),main:184
+238,What Do You Mean!?,6.1,43.87,45.42,26.14,22.02,38.26,3.62,2.4,83.3,84.5,109.0,1585,491,0,Balanced (3D Stage),40 FPS (Tear-Free),main:185
+239,When First Love Ends,6.1,43.6,45.24,26.59,22.1,37.6,3.26,2.4,90.5,82.6,106.9,1540,490,0,Balanced (3D Stage),40 FPS (Tear-Free),main:186
+240,Wintry Winds,6.0,45.64,47.42,24.51,21.09,40.81,3.65,2.4,92.9,55.4,102.3,990,904,0,Balanced (3D Stage),40 FPS (Tear-Free),main:187
+241,Wolf Girl,10.6,51.93,53.13,41.01,18.82,24.39,1.77,21.4,100.0,59.7,101.9,1150,806,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),main:188
+242,World's End Dance Hall -Live Dance Edition-,21.2,44.61,46.04,27.09,21.72,36.91,3.89,9.5,85.7,76.6,109.2,1437,203,0,Balanced (3D Stage),40 FPS (Tear-Free),main:189
+243,World's End Umbrella,26.9,42.76,42.92,25.05,23.3,39.92,5.36,12.2,78.0,83.6,95.5,1210,624,0,Balanced (3D Stage),40 FPS (Tear-Free),main:190
+244,Yellow,17.0,47.12,48.14,27.9,20.77,35.85,3.28,7.1,92.9,79.0,103.6,1339,715,0,Balanced (3D Stage),40 FPS (Tear-Free),final34:243
+245,Yumeyume,7.6,43.67,45.19,26.38,22.13,37.91,3.92,4.8,78.6,76.0,96.0,1273,551,0,Balanced (3D Stage),40 FPS (Tear-Free),main:191
+246,ZIGG-ZAGG,15.2,52.65,53.79,34.59,18.59,28.91,2.03,28.6,97.6,64.9,100.2,1031,600,0,Headroom (Near-60),60 FPS Target / 40 FPS (Tear-Free),rem50:194
+247,1/6 -out of the gravity-,6.1,38.36,40.19,17.28,24.88,57.86,5.53,0.0,58.1,77.7,117.2,1280,575,0,Balanced (3D Stage),40 FPS (Tear-Free),main:193
+248,1925,16.7,39.33,38.73,24.25,25.82,41.25,4.5,2.4,45.2,86.8,121.1,1375,668,0,GPU-Bound (Heavy 3D/Effects),30 FPS / 40 FPS (Tear-Free),main:194
+249,2D Dream Fever,46.9,21.07,21.36,5.71,46.81,175.17,22.96,0.0,11.6,45.3,276.2,983,1283,0,CPU-Bound (1080p Video Backdrop),30 FPS,main:195
+250,39,16.8,48.34,49.91,34.05,20.03,29.37,2.63,7.1,95.2,77.4,105.1,1005,790,0,Balanced (3D Stage),40 FPS (Tear-Free),rem50:197
+251,39 Music!,24.0,22.25,24.24,6.6,41.26,151.47,25.15,2.4,7.3,96.1,93.9,949,979,0,GPU-Bound (Heavy Particles/Reflections),30 FPS,main:196

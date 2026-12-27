@@ -14,6 +14,7 @@
  *        DUO_SCHED_AZAHAR_SHADER_MODE=0|1|2 (0=passthrough Core 5, 1=A53 0-3, 2=BIG 6-7) to
  *        eliminate the 4x Shader workers collision on Core 5 with CPUCore1+DSP. */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -26,6 +27,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -68,6 +70,11 @@ static int g_big_pin = 1;
 static int g_dxvk_pin = 1;
 static int g_main_pin = 1;
 static volatile int g_main_pinned = 0;
+static pthread_t g_main_pthread;
+static int g_main_pthread_valid = 0;
+static int g_isolate_main_core = 0;
+static cpu_set_t g_worker_mask;
+static int g_worker_mask_valid = 0;
 static int g_remap_little = 1;
 static int g_thp = 1;
 static int g_timerslack = 1;
@@ -259,6 +266,7 @@ static void init_sched(void) {
     g_big_pin = env_flag("DUO_SCHED_BIG_PIN", (g_is_wine || g_is_azahar) ? 0 : 1);
     g_dxvk_pin = env_flag("DUO_SCHED_DXVK_PIN", 1);
     g_main_pin = env_flag("DUO_SCHED_MAIN_PIN", g_disable_ntsync);
+    g_isolate_main_core = env_flag("DUO_SCHED_ISOLATE_MAIN_CORE", g_main_pin);
     g_remap_little = env_flag("DUO_SCHED_REMAP_LITTLE", (g_is_wine || g_is_azahar) ? 0 : 1);
     g_timerslack = env_flag("DUO_SCHED_TIMERSLACK", 1);
     g_asym_uclamp = env_flag("DUO_SCHED_ASYM_UCLAMP", 0);
@@ -266,6 +274,10 @@ static void init_sched(void) {
     const char *a53_spec = getenv("DUO_A53_OFFLOAD_CPUS");
     if (!a53_spec || !*a53_spec) a53_spec = "0-3";
     g_a53_mask_valid = parse_cpulist(a53_spec, &g_a53_mask) > 0;
+
+    const char *wrk_spec = getenv("DUO_SCHED_WORKER_CPUS");
+    if (!wrk_spec || !*wrk_spec) wrk_spec = "6-7";
+    g_worker_mask_valid = parse_cpulist(wrk_spec, &g_worker_mask) > 0;
 
     const char *su = getenv("DUO_SCHED_STEAM_UCLAMP_MAX");
     if (su && *su) {
@@ -295,10 +307,14 @@ static void init_sched(void) {
                 int has_big = 0;
                 for (int c = 4; c < 8; ++c) if (CPU_ISSET(c, &cur)) has_big = 1;
                 if (!has_big) {
-                    /* Child game spawned by A53-contained Steam.exe -> promote onto BIG A73 4-7! */
+                    /* Child game spawned by A53-contained Steam.exe -> promote onto BIG A73 4-7
+                     * (or full 0-7 hybrid when DUO_SCHED_WORKER_CPUS includes LITTLE cores 0-3)! */
                     cpu_set_t big;
                     CPU_ZERO(&big);
                     for (int c = 4; c < 8; ++c) CPU_SET(c, &big);
+                    if (g_worker_mask_valid) {
+                        for (int c = 0; c < 4; ++c) if (CPU_ISSET(c, &g_worker_mask)) CPU_SET(c, &big);
+                    }
                     syscall(SYS_sched_setaffinity, 0, sizeof(big), &big);
                     apply_uclamp_force(0, 640, 1024);
                 }
@@ -348,6 +364,10 @@ static void init_sched(void) {
         }
     }
 
+    if ((pid_t)syscall(SYS_gettid) == getpid()) {
+        g_main_pthread = pthread_self();
+        g_main_pthread_valid = 1;
+    }
     g_inited = 1;
 
     if (g_asym_uclamp && strcmp(comm, "wineserver") != 0) {
@@ -430,6 +450,54 @@ static int is_dxvk_shader_thread(const char *name) {
     return sw(name, "dxvk-shader");
 }
 
+/* Wave 13 v3.1: Once main_tid is pinned to Core 4 (DUO_SCHED_MAIN_PIN=1), move all existing
+ * non-main BIG-core worker threads (e.g. DivaMegaMix.exe secondary workers) off Core 4 onto
+ * g_worker_mask (default BIG Cores 6-7) so Core 4 stays 100% uncontested for the main loop
+ * and Core 5 stays uncontested for dxvk-cs. */
+static void isolate_existing_workers(pid_t main_tid, pid_t self_tid) {
+    if (!g_isolate_main_core || !g_worker_mask_valid) return;
+    DIR *d = opendir("/proc/self/task");
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+        pid_t tid = (pid_t)atoi(de->d_name);
+        if (tid <= 0 || tid == main_tid || tid == self_tid) continue;
+
+        char cpath[64];
+        char tcomm[32] = {0};
+        snprintf(cpath, sizeof(cpath), "/proc/self/task/%d/comm", (int)tid);
+        int cfd = __open(cpath, O_RDONLY);
+        if (cfd >= 0) {
+            ssize_t cn = read(cfd, tcomm, sizeof(tcomm) - 1);
+            __close(cfd);
+            while (cn > 0 && (tcomm[cn - 1] == '\n' || tcomm[cn - 1] == '\r')) tcomm[--cn] = '\0';
+        }
+        if (tcomm[0]) {
+            if (sw(tcomm, "dxvk-cs") || sw(tcomm, "dxvk-submit") ||
+                sw(tcomm, "dxvk-queue") || sw(tcomm, "dxvk-frame")) {
+                continue;
+            }
+            if (is_dxvk_shader_thread(tcomm) && g_a53_offload && g_a53_mask_valid) {
+                syscall(SYS_sched_setaffinity, tid, sizeof(g_a53_mask), &g_a53_mask);
+                apply_uclamp_force(tid, 0, 512);
+                continue;
+            }
+            if ((is_a53_background(tcomm) || is_unity_bg_worker(tcomm)) && g_a53_offload && g_a53_mask_valid) {
+                continue;
+            }
+        }
+        cpu_set_t cur;
+        CPU_ZERO(&cur);
+        if (syscall(SYS_sched_getaffinity, tid, sizeof(cur), &cur) < 0) continue;
+        if (!CPU_ISSET(4, &cur)) continue;
+        /* Only move BIG-core threads that include Core 4 onto g_worker_mask (6-7 or 0-3,6-7) */
+        syscall(SYS_sched_setaffinity, tid, sizeof(g_worker_mask), &g_worker_mask);
+        apply_uclamp_force(tid, 640, 1024);
+    }
+    closedir(d);
+}
+
 static void classify_and_apply(pid_t tid, const char *name) {
     if (!name || !*name) return;
     if (!g_inited) init_sched();
@@ -466,7 +534,15 @@ static void classify_and_apply(pid_t tid, const char *name) {
         apply_uclamp_force(tid, 0, 384);
         return;
     }
-    if (g_a53_offload && g_a53_mask_valid && (is_a53_background(name) || is_dxvk_shader_thread(name))) {
+    if (g_a53_offload && g_a53_mask_valid && is_dxvk_shader_thread(name)) {
+        if (syscall(SYS_sched_setaffinity, tid, sizeof(g_a53_mask), &g_a53_mask) == 0 && is_self) {
+            t_offloaded_a53 = 1;
+        }
+        apply_uclamp_force(tid, 0, 512);
+        setpriority(PRIO_PROCESS, (id_t)(tid ? tid : syscall(SYS_gettid)), 5);
+        return;
+    }
+    if (g_a53_offload && g_a53_mask_valid && is_a53_background(name)) {
         if (syscall(SYS_sched_setaffinity, tid, sizeof(g_a53_mask), &g_a53_mask) == 0 && is_self) {
             t_offloaded_a53 = 1;
         }
@@ -509,6 +585,7 @@ static void classify_and_apply(pid_t tid, const char *name) {
                 CPU_SET(4, &mset);
                 syscall(SYS_sched_setaffinity, main_tid, sizeof(mset), &mset);
                 apply_uclamp_force(main_tid, 1024, 1024);
+                isolate_existing_workers(main_tid, (pid_t)syscall(SYS_gettid));
             }
         } else if (sw(name, "dxvk-submit") || sw(name, "dxvk-queue") || sw(name, "dxvk-frame")) {
             dxvk_core = 7;
@@ -690,19 +767,71 @@ int sched_setaffinity(pid_t pid, size_t cpusetsize, const cpu_set_t *mask) {
             return (int)syscall(SYS_sched_setaffinity, pid, sizeof(g_a53_mask), &g_a53_mask);
         if (t_pinned_big && (g_big_pin || g_dxvk_pin || g_azahar_shader_mode == 2))
             return (int)syscall(SYS_sched_setaffinity, pid, sizeof(t_big_mask), &t_big_mask);
-        if (g_main_pin && __atomic_load_n(&g_main_pinned, __ATOMIC_ACQUIRE) &&
-            (pid_t)syscall(SYS_gettid) == getpid()) {
-            cpu_set_t mset;
-            CPU_ZERO(&mset);
-            CPU_SET(4, &mset);
-            return (int)syscall(SYS_sched_setaffinity, pid, sizeof(mset), &mset);
+        if (g_main_pin && __atomic_load_n(&g_main_pinned, __ATOMIC_ACQUIRE)) {
+            pid_t self_tid = (pid_t)syscall(SYS_gettid);
+            if (self_tid == getpid()) {
+                cpu_set_t mset;
+                CPU_ZERO(&mset);
+                CPU_SET(4, &mset);
+                return (int)syscall(SYS_sched_setaffinity, pid, sizeof(mset), &mset);
+            }
+            if (g_isolate_main_core && g_worker_mask_valid && mask &&
+                cpusetsize >= sizeof(unsigned long) && CPU_ISSET_S(4, cpusetsize, mask)) {
+                return (int)syscall(SYS_sched_setaffinity, pid, sizeof(g_worker_mask), &g_worker_mask);
+            }
         }
+    } else if (g_main_pin && g_isolate_main_core && g_worker_mask_valid &&
+               __atomic_load_n(&g_main_pinned, __ATOMIC_ACQUIRE) &&
+               pid != getpid() && mask && cpusetsize >= sizeof(unsigned long) &&
+               CPU_ISSET_S(4, cpusetsize, mask)) {
+        return (int)syscall(SYS_sched_setaffinity, pid, sizeof(g_worker_mask), &g_worker_mask);
     }
     cpu_set_t remapped;
     if (maybe_remap_little_to_big(cpusetsize, mask, &remapped)) {
         return (int)syscall(SYS_sched_setaffinity, pid, sizeof(remapped), &remapped);
     }
     return (int)syscall(SYS_sched_setaffinity, pid, cpusetsize, mask);
+}
+
+struct duo_thr_wrap {
+    void *(*fn)(void *);
+    void *arg;
+};
+
+static void *duo_thr_trampoline(void *p) {
+    struct duo_thr_wrap w = *(struct duo_thr_wrap *)p;
+    free(p);
+    if (g_isolate_main_core && g_worker_mask_valid &&
+        __atomic_load_n(&g_main_pinned, __ATOMIC_ACQUIRE)) {
+        cpu_set_t cur;
+        CPU_ZERO(&cur);
+        if (syscall(SYS_sched_getaffinity, 0, sizeof(cur), &cur) >= 0 && CPU_ISSET(4, &cur)) {
+            syscall(SYS_sched_setaffinity, 0, sizeof(g_worker_mask), &g_worker_mask);
+            apply_uclamp_force(0, 640, 1024);
+        }
+    }
+    return w.fn(w.arg);
+}
+
+int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
+                   void *(*start_routine)(void *), void *arg) {
+    if (!g_inited) init_sched();
+    typedef int (*real_fn_t)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+    static real_fn_t real_fn = NULL;
+    if (!real_fn) real_fn = (real_fn_t)dlsym(RTLD_NEXT, "pthread_create");
+    if (!real_fn) return ENOSYS;
+    if (g_is_wine && !g_is_steam_daemon && !g_is_wine_system &&
+        g_isolate_main_core && g_worker_mask_valid && start_routine) {
+        struct duo_thr_wrap *w = (struct duo_thr_wrap *)malloc(sizeof(*w));
+        if (w) {
+            w->fn = start_routine;
+            w->arg = arg;
+            int rc = real_fn(thread, attr, duo_thr_trampoline, w);
+            if (rc != 0) free(w);
+            return rc;
+        }
+    }
+    return real_fn(thread, attr, start_routine, arg);
 }
 
 int pthread_setaffinity_np(pthread_t thread, size_t cpusetsize, const cpu_set_t *cpuset) {
@@ -720,6 +849,18 @@ int pthread_setaffinity_np(pthread_t thread, size_t cpusetsize, const cpu_set_t 
             return syscall(SYS_sched_setaffinity, 0, sizeof(g_a53_mask), &g_a53_mask) == 0 ? 0 : errno;
         if (t_pinned_big && (g_big_pin || g_dxvk_pin || g_azahar_shader_mode == 2))
             return syscall(SYS_sched_setaffinity, 0, sizeof(t_big_mask), &t_big_mask) == 0 ? 0 : errno;
+        if (g_main_pin && __atomic_load_n(&g_main_pinned, __ATOMIC_ACQUIRE)) {
+            if ((pid_t)syscall(SYS_gettid) == getpid()) {
+                cpu_set_t mset;
+                CPU_ZERO(&mset);
+                CPU_SET(4, &mset);
+                return syscall(SYS_sched_setaffinity, 0, sizeof(mset), &mset) == 0 ? 0 : errno;
+            }
+            if (g_isolate_main_core && g_worker_mask_valid && cpuset &&
+                cpusetsize >= sizeof(unsigned long) && CPU_ISSET_S(4, cpusetsize, cpuset)) {
+                return syscall(SYS_sched_setaffinity, 0, sizeof(g_worker_mask), &g_worker_mask) == 0 ? 0 : errno;
+            }
+        }
         cpu_set_t remapped;
         if (maybe_remap_little_to_big(cpusetsize, cpuset, &remapped))
             return syscall(SYS_sched_setaffinity, 0, sizeof(remapped), &remapped) == 0 ? 0 : errno;
@@ -728,6 +869,12 @@ int pthread_setaffinity_np(pthread_t thread, size_t cpusetsize, const cpu_set_t 
     typedef int (*real_fn_t)(pthread_t, size_t, const cpu_set_t *);
     static real_fn_t real_fn = NULL;
     if (!real_fn) real_fn = (real_fn_t)dlsym(RTLD_NEXT, "pthread_setaffinity_np");
+    if (g_main_pin && g_isolate_main_core && g_worker_mask_valid &&
+        __atomic_load_n(&g_main_pinned, __ATOMIC_ACQUIRE) &&
+        (!g_main_pthread_valid || !pthread_equal(thread, g_main_pthread)) &&
+        cpuset && cpusetsize >= sizeof(unsigned long) && CPU_ISSET_S(4, cpusetsize, cpuset)) {
+        return real_fn ? real_fn(thread, sizeof(g_worker_mask), &g_worker_mask) : ENOSYS;
+    }
     cpu_set_t remapped;
     if (maybe_remap_little_to_big(cpusetsize, cpuset, &remapped))
         return real_fn ? real_fn(thread, sizeof(remapped), &remapped) : ENOSYS;

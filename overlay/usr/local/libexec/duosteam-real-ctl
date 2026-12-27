@@ -570,10 +570,10 @@ def _prune_cef_renderers() -> int:
             if os.stat(p).st_uid != my_uid:
                 continue
             comm = Path(f"{p}/comm").read_text(errors="ignore").strip().lower()
-            is_rend = comm == "crrenderermain"
+            is_rend = comm in ("crrenderermain", "data_decoder.cr")
             if not is_rend:
                 cmd = Path(f"{p}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore").lower()
-                is_rend = "steamwebhelper" in cmd and "--type=renderer" in cmd
+                is_rend = "steamwebhelper" in cmd and ("--type=renderer" in cmd or "data_decoder" in cmd)
             if is_rend:
                 os.kill(int(os.path.basename(p)), signal.SIGKILL)
                 killed += 1
@@ -609,7 +609,13 @@ def _signal_cr_gpu(sig: int) -> int:
                 cmd = Path(f"{p}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore").lower()
                 is_aux = ("steamwebhelper" in cmd) or ("steamservice" in cmd)
             if is_aux:
-                os.kill(int(os.path.basename(p)), sig)
+                pid_i = int(os.path.basename(p))
+                if sig == signal.SIGSTOP:
+                    try:
+                        Path(f"/proc/{pid_i}/oom_score_adj").write_text("800\n", encoding="utf-8")
+                    except OSError:
+                        pass
+                os.kill(pid_i, sig)
                 count += 1
         except OSError:
             pass
@@ -732,10 +738,20 @@ def cmd_contain(args: argparse.Namespace) -> int:
 
 
 def cmd_game_enter(args: argparse.Namespace) -> int:
-    """Prepare steam-real-prefix for active gameplay: prune CEF renderers, pin wineserver to BIG A73 Core 6, pause CrGpuMain."""
+    """Prepare steam-real-prefix for active gameplay: prune CEF renderers, pin wineserver to BIG A73 Core 6, pause CrGpuMain, and write back frozen zram0 pages to eMMC."""
     _prune_cef_renderers()
     apply_a53_containment(args.uclamp, prefix=args.prefix, wineserver_big=True)
     _signal_cr_gpu(signal.SIGSTOP)
+    if os.path.isfile("/usr/local/sbin/duo-zram-wb-flush"):
+        try:
+            subprocess.run(
+                ["sudo", "-n", "/usr/local/sbin/duo-zram-wb-flush"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+            )
+        except Exception:
+            pass
     return 0
 
 

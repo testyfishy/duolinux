@@ -3999,11 +3999,15 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
 
     const QVector<FpsCap> caps = {FpsCap::Fps30, FpsCap::Fps40, FpsCap::Fps60, FpsCap::FpsOff};
     for (FpsCap cap : caps) {
-        auto *btn = new QPushButton(fpsCapLabel(cap), fpsCard);
+        const QString btnLabel = (cap == FpsCap::Fps40) ? QStringLiteral("40 Tear-Free") : fpsCapLabel(cap);
+        auto *btn = new QPushButton(btnLabel, fpsCard);
         btn->setCheckable(true);
         btn->setMinimumHeight(34);
         btn->setMaximumHeight(36);
         btn->setProperty("fpsCapVal", fpsCapValue(cap));
+        if (cap == FpsCap::Fps40) {
+            btn->setToolTip(QStringLiteral("Locked 40 FPS via Wayland MAILBOX atomic scanout (zero tearing, 25.0 ms pacing)"));
+        }
         connect(btn, &QPushButton::clicked, this, [this, cap]() {
             applyDynamicFpsCap(cap);
             if (m_lib && m_lib->config().hapticsEnabled)
@@ -5731,6 +5735,10 @@ void SteamDeckWindow::applyDynamicFpsCap(FpsCap cap) {
     if (isGameRunning() && m_lib && !m_runningGame.id.isEmpty()) {
         m_runningGame.launchCfg.fpsCap = cap;
         m_lib->updateLaunchConfig(m_runningGame.id, m_runningGame.launchCfg);
+        if (m_stage) {
+            m_stage->showToast(
+                QStringLiteral("FPS Cap saved: %1 (applies on next launch)").arg(fpsCapLabel(cap)), 2400);
+        }
     }
 }
 
