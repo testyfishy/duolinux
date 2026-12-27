@@ -1,0 +1,1527 @@
+From: DuoLinux <duolinux@local>
+Subject: [PATCH 8/8] d3d11: adaptive GPU-feedback Dynamic Resolution Scaling (DRS)
+
+Stacks cleanly on top of 0001..0006 while preserving 100% of 0007's static
+DUO_DXVK_RT_SCALE / DUO_DXVK_SHADOW_SCALE viewport, scissor, and copy scaling
+(0007 was diffed against base v2.7.1 and overlapped 0002/0003/0005 hunks).
+
+Adds a zero-stall, closed-loop GPU-time feedback DRS controller
+(DxvkDrsController) attached to D3D11Device and triggered at Present():
+- Env controls (via 0001 dynamic env::getEnvVar):
+  - DUO_DXVK_DRS_TARGET_FPS (default 0 = disabled, 100% bit-identical to 0001..0007)
+  - DUO_DXVK_DRS_MIN_SCALE (default 0.50, clamped [0.375, 1.00])
+  - DUO_DXVK_DRS_MAX_SCALE (default 1.00, clamped [min_scale, 1.00])
+  - DUO_DXVK_DRS_HYSTERESIS (default 30 frames)
+  - DUO_DXVK_DRS_LOG (0/1 to log tier transitions and pins)
+- Discrete scale ladder {0.50, 0.625, 0.75, 0.875, 1.00} (plus 0.375 if min_scale < 0.50)
+- Zero-stall GPU busy measurement via DxvkSubmissionQueue::gpuIdleTicks() +
+  steady_clock Present delta with EWMA smoothing and asymmetric hysteresis
+- Per-texture tier image cache with 180-frame idle eviction, dynamic RTV/DSV/SRV
+  view refresh, and automatic pin-to-1.0f fallback on Map, UpdateSubresource,
+  InitData, staging copy, mismatched CopyResource/ResolveSubresource, or
+  mismatched framebuffer attachments.
+
+diff --git a/src/d3d11/d3d11_context.cpp b/src/d3d11/d3d11_context.cpp
+index f34c887..0ff0d0b 100644
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -1,4 +1,5 @@
+ #include <algorithm>
++#include <cmath>
+ 
+ #include "d3d11_context.h"
+ #include "d3d11_context_def.h"
+@@ -364,6 +365,34 @@ namespace dxvk {
+       auto dstFormatInfo = lookupFormatInfo(dstTexture->GetPackedFormat());
+       auto srcFormatInfo = lookupFormatInfo(srcTexture->GetPackedFormat());
+ 
++      bool pinSrcAfter = false;
++      if (unlikely(dstTexture->IsDrsManaged() || srcTexture->IsDrsManaged())) {
++        bool dstHasImg = dstTexture->HasImage();
++        bool srcHasImg = srcTexture->HasImage();
++        float dsx = dstTexture->GetDuoScaleX(), dsy = dstTexture->GetDuoScaleY();
++        float ssx = srcTexture->GetDuoScaleX(), ssy = srcTexture->GetDuoScaleY();
++        bool scalesDiffer = (dsx != ssx || dsy != ssy);
++        if (!dstHasImg || !srcHasImg || scalesDiffer) {
++          bool pinnedNow = false;
++          if (dstTexture->IsDrsManaged())
++            pinnedNow |= dstTexture->PinDrsToNative("copy-resource-dst");
++          if (srcTexture->IsDrsManaged()) {
++            bool canBlitThisFrame = dstHasImg && srcHasImg &&
++              (srcFormatInfo->aspectMask == VK_IMAGE_ASPECT_COLOR_BIT) &&
++              (dstFormatInfo->aspectMask == VK_IMAGE_ASPECT_COLOR_BIT) &&
++              srcDesc->SampleDesc.Count <= 1 && dstDesc->SampleDesc.Count <= 1;
++            if (canBlitThisFrame && !dstTexture->IsDuoScaled())
++              pinSrcAfter = true;
++            else
++              pinnedNow |= srcTexture->PinDrsToNative("copy-resource-src");
++          }
++          if (pinnedNow) {
++            if constexpr (!IsDeferred)
++              RefreshDrsBindings();
++          }
++        }
++      }
++
+       for (uint32_t i = 0; i < dstDesc->MipLevels; i++) {
+         VkImageSubresourceLayers dstLayers = { dstFormatInfo->aspectMask, i, 0, dstDesc->ArraySize };
+         VkImageSubresourceLayers srcLayers = { srcFormatInfo->aspectMask, i, 0, srcDesc->ArraySize };
+@@ -373,6 +402,13 @@ namespace dxvk {
+           srcTexture, &srcLayers, VkOffset3D(),
+           srcTexture->MipLevelExtent(i));
+       }
++
++      if (unlikely(pinSrcAfter)) {
++        if (srcTexture->PinDrsToNative("copy-resource-src-post")) {
++          if constexpr (!IsDeferred)
++            RefreshDrsBindings();
++        }
++      }
+     }
+   }
+ 
+@@ -843,6 +879,19 @@ namespace dxvk {
+       srcSubresource.mipLevel,
+       srcSubresource.arrayLayer, 1 };
+ 
++    if (unlikely(dstTextureInfo->IsDrsManaged() || srcTextureInfo->IsDrsManaged())) {
++      if (dstTextureInfo->GetDuoScaleX() != srcTextureInfo->GetDuoScaleX() ||
++          dstTextureInfo->GetDuoScaleY() != srcTextureInfo->GetDuoScaleY()) {
++        bool pinnedNow = false;
++        pinnedNow |= dstTextureInfo->PinDrsToNative("resolve-dst");
++        pinnedNow |= srcTextureInfo->PinDrsToNative("resolve-src");
++        if (pinnedNow) {
++          if constexpr (!IsDeferred)
++            RefreshDrsBindings();
++        }
++      }
++    }
++
+     if (srcDesc.SampleDesc.Count == 1 || m_parent->GetOptions()->disableMsaa) {
+       EmitCs([
+         cDstImage  = dstTextureInfo->GetImage(),
+@@ -3457,10 +3506,12 @@ namespace dxvk {
+         const auto& vp = m_state.rs.viewports[i];
+ 
+         auto* dst = new (m_csData->at(i)) DxvkViewport();
+-        dst->viewport.x = vp.TopLeftX;
+-        dst->viewport.y = vp.Height + vp.TopLeftY;
+-        dst->viewport.width = vp.Width;
+-        dst->viewport.height = -vp.Height;
++        const float sx = m_duoRtScaleX;
++        const float sy = m_duoRtScaleY;
++        dst->viewport.x = vp.TopLeftX * sx;
++        dst->viewport.y = (vp.Height + vp.TopLeftY) * sy;
++        dst->viewport.width = vp.Width * sx;
++        dst->viewport.height = -vp.Height * sy;
+         dst->viewport.minDepth = vp.MinDepth;
+         dst->viewport.maxDepth = vp.MaxDepth;
+ 
+@@ -3471,11 +3522,21 @@ namespace dxvk {
+             D3D11_VIEWPORT_BOUNDS_MAX };
+         } else if (i < m_state.rs.numScissors) {
+           const auto& sr = m_state.rs.scissors[i];
+-
+-          dst->scissor.offset = VkOffset2D { sr.left, sr.top };
+-          dst->scissor.extent = VkExtent2D {
+-            uint32_t(std::max(sr.left, sr.right) - sr.left),
+-            uint32_t(std::max(sr.top, sr.bottom) - sr.top) };
++          if (likely(sx == 1.0f && sy == 1.0f)) {
++            dst->scissor.offset = VkOffset2D { sr.left, sr.top };
++            dst->scissor.extent = VkExtent2D {
++              uint32_t(std::max(sr.left, sr.right) - sr.left),
++              uint32_t(std::max(sr.top, sr.bottom) - sr.top) };
++          } else {
++            int32_t sl = int32_t(std::lround(sr.left * sx));
++            int32_t st = int32_t(std::lround(sr.top * sy));
++            int32_t srR = int32_t(std::lround(std::max(sr.left, sr.right) * sx));
++            int32_t sb = int32_t(std::lround(std::max(sr.top, sr.bottom) * sy));
++            dst->scissor.offset = VkOffset2D { sl, st };
++            dst->scissor.extent = VkExtent2D {
++              uint32_t(std::max(sl, srR) - sl),
++              uint32_t(std::max(st, sb) - st) };
++          }
+         }
+       }
+     } else {
+@@ -3651,6 +3712,61 @@ namespace dxvk {
+     // D3D11 doesn't have the concept of a framebuffer object,
+     // so we'll just create a new one every time the render
+     // target bindings are updated. Set up the attachments.
++    float duoSx = 1.0f, duoSy = 1.0f;
++    bool haveDuoScale = false;
++    bool drsMismatch = false;
++
++    for (UINT i = 0; i < m_state.om.rtvs.size(); i++) {
++      if (m_state.om.rtvs[i] != nullptr) {
++        float sx = m_state.om.rtvs[i]->GetDuoScaleX();
++        float sy = m_state.om.rtvs[i]->GetDuoScaleY();
++        if (!haveDuoScale) {
++          duoSx = sx;
++          duoSy = sy;
++          haveDuoScale = true;
++        } else if (unlikely(sx != duoSx || sy != duoSy)) {
++          drsMismatch = true;
++        }
++      }
++    }
++
++    if (m_state.om.dsv != nullptr) {
++      float sx = m_state.om.dsv->GetDuoScaleX();
++      float sy = m_state.om.dsv->GetDuoScaleY();
++      if (!haveDuoScale) {
++        duoSx = sx;
++        duoSy = sy;
++        haveDuoScale = true;
++      } else if (unlikely(sx != duoSx || sy != duoSy)) {
++        drsMismatch = true;
++      }
++    }
++
++    if (unlikely(drsMismatch)) {
++      // Prevent mismatched attachment extents in a single Vulkan render pass
++      // (e.g., native backbuffer paired with DRS depth buffer).
++      for (UINT i = 0; i < m_state.om.rtvs.size(); i++) {
++        if (m_state.om.rtvs[i] != nullptr && m_state.om.rtvs[i]->GetDrsTexture() != nullptr)
++          m_state.om.rtvs[i]->GetDrsTexture()->PinDrsToNative("fb-rtv-mismatch");
++      }
++      if (m_state.om.dsv != nullptr && m_state.om.dsv->GetDrsTexture() != nullptr)
++        m_state.om.dsv->GetDrsTexture()->PinDrsToNative("fb-dsv-mismatch");
++      duoSx = 1.0f;
++      duoSy = 1.0f;
++      haveDuoScale = false;
++      for (UINT i = 0; i < m_state.om.rtvs.size(); i++) {
++        if (m_state.om.rtvs[i] != nullptr && !haveDuoScale) {
++          duoSx = m_state.om.rtvs[i]->GetDuoScaleX();
++          duoSy = m_state.om.rtvs[i]->GetDuoScaleY();
++          haveDuoScale = true;
++        }
++      }
++      if (!haveDuoScale && m_state.om.dsv != nullptr) {
++        duoSx = m_state.om.dsv->GetDuoScaleX();
++        duoSy = m_state.om.dsv->GetDuoScaleY();
++      }
++    }
++
+     for (UINT i = 0; i < m_state.om.rtvs.size(); i++) {
+       if (m_state.om.rtvs[i] != nullptr) {
+         attachments.color[i].view = m_state.om.rtvs[i]->GetImageView();
+@@ -3675,6 +3791,12 @@ namespace dxvk {
+       ctx->bindRenderTargets(Forwarder::move(cAttachments), 0u);
+     });
+ 
++    if (unlikely(duoSx != m_duoRtScaleX || duoSy != m_duoRtScaleY)) {
++      m_duoRtScaleX = duoSx;
++      m_duoRtScaleY = duoSy;
++      ApplyViewportState();
++    }
++
+     // If necessary, update push constant for the sample count
+     if (m_state.om.sampleCount != sampleCount) {
+       m_state.om.sampleCount = sampleCount;
+@@ -3683,6 +3805,33 @@ namespace dxvk {
+   }
+ 
+ 
++  template<typename ContextType>
++  void D3D11CommonContext<ContextType>::RefreshDrsBindings() {
++    bool fbStale = false;
++    for (UINT i = 0; i < m_state.om.rtvs.size(); i++) {
++      if (m_state.om.rtvs[i] != nullptr && m_state.om.rtvs[i]->IsDrsViewStale()) {
++        fbStale = true;
++        break;
++      }
++    }
++    if (!fbStale && m_state.om.dsv != nullptr && m_state.om.dsv->IsDrsViewStale())
++      fbStale = true;
++    if (fbStale)
++      BindFramebuffer();
++
++    for (uint32_t s = 0; s < uint32_t(DxbcProgramType::Count); s++) {
++      auto stage = DxbcProgramType(s);
++      auto& bindings = m_state.srv[stage];
++      for (uint32_t i = 0; i < bindings.maxCount; i++) {
++        auto* srv = bindings.views[i].ptr();
++        if (srv != nullptr && srv->IsDrsViewStale()) {
++          if (!DirtyShaderResource(stage, i, false))
++            BindShaderResource(stage, i, srv);
++        }
++      }
++    }
++  }
++
+   template<typename ContextType>
+   void D3D11CommonContext<ContextType>::BindDrawBuffers(
+           D3D11Buffer*                     pBufferForArgs,
+@@ -4268,6 +4417,70 @@ namespace dxvk {
+     if (dstIsImage && srcIsImage) {
+       if constexpr (!IsDeferred)
+         pDstTexture->BumpWriteGen();
++      if (unlikely(pDstTexture->IsDuoScaled() || pSrcTexture->IsDuoScaled())) {
++        float dsx = pDstTexture->GetDuoScaleX(), dsy = pDstTexture->GetDuoScaleY();
++        float ssx = pSrcTexture->GetDuoScaleX(), ssy = pSrcTexture->GetDuoScaleY();
++        if (dsx == ssx && dsy == ssy) {
++          DstOffset.x = int32_t(DstOffset.x * dsx + 0.5f);
++          DstOffset.y = int32_t(DstOffset.y * dsy + 0.5f);
++          SrcOffset.x = int32_t(SrcOffset.x * ssx + 0.5f);
++          SrcOffset.y = int32_t(SrcOffset.y * ssy + 0.5f);
++          SrcExtent.width  = std::max(1u, uint32_t(SrcExtent.width  * ssx + 0.5f));
++          SrcExtent.height = std::max(1u, uint32_t(SrcExtent.height * ssy + 0.5f));
++        } else {
++          bool canBlit = (pSrcLayers->aspectMask == VK_IMAGE_ASPECT_COLOR_BIT) &&
++                         (pDstLayers->aspectMask == VK_IMAGE_ASPECT_COLOR_BIT) &&
++                         pSrcTexture->Desc()->SampleDesc.Count <= 1 &&
++                         pDstTexture->Desc()->SampleDesc.Count <= 1;
++          if (!canBlit && (pDstTexture->IsDrsManaged() || pSrcTexture->IsDrsManaged())) {
++            bool pinnedNow = false;
++            pinnedNow |= pDstTexture->PinDrsToNative("copy-image-nonblit-dst");
++            pinnedNow |= pSrcTexture->PinDrsToNative("copy-image-nonblit-src");
++            if (pinnedNow) {
++              if constexpr (!IsDeferred)
++                RefreshDrsBindings();
++            }
++          } else {
++            std::array<VkOffset3D, 2> srcOff = {{
++              { int32_t(SrcOffset.x * ssx + 0.5f), int32_t(SrcOffset.y * ssy + 0.5f), SrcOffset.z },
++              { int32_t((SrcOffset.x + int32_t(SrcExtent.width)) * ssx + 0.5f), int32_t((SrcOffset.y + int32_t(SrcExtent.height)) * ssy + 0.5f), SrcOffset.z + int32_t(SrcExtent.depth) }
++            }};
++            std::array<VkOffset3D, 2> dstOff = {{
++              { int32_t(DstOffset.x * dsx + 0.5f), int32_t(DstOffset.y * dsy + 0.5f), DstOffset.z },
++              { int32_t((DstOffset.x + int32_t(dstExtent.width)) * dsx + 0.5f), int32_t((DstOffset.y + int32_t(dstExtent.height)) * dsy + 0.5f), DstOffset.z + int32_t(dstExtent.depth) }
++            }};
++            Rc<DxvkImage> srcImg = pSrcTexture->GetImage();
++            Rc<DxvkImage> dstImg = pDstTexture->GetImage();
++            DxvkImageViewKey srcViewKey = { };
++            srcViewKey.viewType   = VK_IMAGE_VIEW_TYPE_2D;
++            srcViewKey.format     = srcImg->info().format;
++            srcViewKey.aspects    = pSrcLayers->aspectMask;
++            srcViewKey.mipIndex   = pSrcLayers->mipLevel;
++            srcViewKey.mipCount   = 1u;
++            srcViewKey.layerIndex = pSrcLayers->baseArrayLayer;
++            srcViewKey.layerCount = pSrcLayers->layerCount;
++            srcViewKey.usage      = VK_IMAGE_USAGE_SAMPLED_BIT;
++            DxvkImageViewKey dstViewKey = { };
++            dstViewKey.viewType   = VK_IMAGE_VIEW_TYPE_2D;
++            dstViewKey.format     = dstImg->info().format;
++            dstViewKey.aspects    = pDstLayers->aspectMask;
++            dstViewKey.mipIndex   = pDstLayers->mipLevel;
++            dstViewKey.mipCount   = 1u;
++            dstViewKey.layerIndex = pDstLayers->baseArrayLayer;
++            dstViewKey.layerCount = pDstLayers->layerCount;
++            dstViewKey.usage      = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++            EmitCs([
++              cDstView = dstImg->createView(dstViewKey),
++              cSrcView = srcImg->createView(srcViewKey),
++              cDstOff  = dstOff,
++              cSrcOff  = srcOff
++            ] (DxvkContext* ctx) {
++              ctx->blitImageView(cDstView, cDstOff.data(), cSrcView, cSrcOff.data(), VK_FILTER_LINEAR);
++            });
++            return;
++          }
++        }
++      }
+       EmitCs([
+         cDstImage  = pDstTexture->GetImage(),
+         cSrcImage  = pSrcTexture->GetImage(),
+@@ -4292,6 +4505,15 @@ namespace dxvk {
+         }
+       });
+     } else {
++      if (unlikely(pDstTexture->IsDrsManaged() || pSrcTexture->IsDrsManaged())) {
++        bool pinnedNow = false;
++        pinnedNow |= pDstTexture->PinDrsToNative("copy-staging-dst");
++        pinnedNow |= pSrcTexture->PinDrsToNative("copy-staging-src");
++        if (pinnedNow) {
++          if constexpr (!IsDeferred)
++            RefreshDrsBindings();
++        }
++      }
+       // Since each subresource uses a dedicated buffer, we are going
+       // to need one call per subresource for staging resource copies
+       for (uint32_t i = 0; i < pDstLayers->layerCount; i++) {
+@@ -5620,6 +5842,13 @@ namespace dxvk {
+     if (DstSubresource >= pDstTexture->CountSubresources())
+       return;
+ 
++    if (unlikely(pDstTexture->IsDrsManaged())) {
++      if (pDstTexture->PinDrsToNative("update-subresource")) {
++        if constexpr (!IsDeferred)
++          RefreshDrsBindings();
++      }
++    }
++
+     VkFormat packedFormat = pDstTexture->GetPackedFormat();
+ 
+     auto formatInfo = lookupFormatInfo(packedFormat);
+diff --git a/src/d3d11/d3d11_context.h b/src/d3d11/d3d11_context.h
+index c659337..9de5b81 100644
+--- a/src/d3d11/d3d11_context.h
++++ b/src/d3d11/d3d11_context.h
+@@ -860,6 +860,8 @@ namespace dxvk {
+ 
+     void BindFramebuffer();
+ 
++    void RefreshDrsBindings();
++
+     void BindDrawBuffers(
+             D3D11Buffer*                      pBufferForArgs,
+             D3D11Buffer*                      pBufferForCount);
+@@ -1248,6 +1250,9 @@ namespace dxvk {
+ 
+   private:
+ 
++    float m_duoRtScaleX = 1.0f;
++    float m_duoRtScaleY = 1.0f;
++
+     ContextType* GetTypedContext() {
+       return static_cast<ContextType*>(this);
+     }
+diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
+index abbde87..10c546d 100644
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -445,6 +445,11 @@ namespace dxvk {
+           D3D11_MAP                   MapType,
+           UINT                        MapFlags,
+           D3D11_MAPPED_SUBRESOURCE*   pMappedResource) {
++    if (unlikely(pResource->IsDrsManaged())) {
++      if (pResource->PinDrsToNative("map"))
++        RefreshDrsBindings();
++    }
++
+     auto mapMode = pResource->GetMapMode();
+ 
+     if (pMappedResource)
+diff --git a/src/d3d11/d3d11_device.h b/src/d3d11/d3d11_device.h
+index 1b4f8a9..7a16b0b 100644
+--- a/src/d3d11/d3d11_device.h
++++ b/src/d3d11/d3d11_device.h
+@@ -17,6 +17,7 @@
+ 
+ #include "d3d11_cmdlist.h"
+ #include "d3d11_cuda.h"
++#include "d3d11_duo_drs.h"
+ #include "d3d11_features.h"
+ #include "d3d11_initializer.h"
+ #include "d3d11_interfaces.h"
+@@ -469,6 +470,14 @@ namespace dxvk {
+       return m_context.ptr();
+     }
+ 
++    DxvkDrsController& GetDrsController() {
++      return m_drsController;
++    }
++
++    const DxvkDrsController& GetDrsController() const {
++      return m_drsController;
++    }
++
+     bool Is11on12Device() const;
+ 
+     bool LockImage(
+@@ -519,6 +528,7 @@ namespace dxvk {
+ 
+     D3D_FEATURE_LEVEL               m_maxFeatureLevel;
+     D3D11DeviceFeatures             m_deviceFeatures;
++    DxvkDrsController               m_drsController;
+ 
+     HRESULT CreateShaderModule(
+             D3D11CommonShader*      pShaderModule,
+diff --git a/src/d3d11/d3d11_duo_drs.cpp b/src/d3d11/d3d11_duo_drs.cpp
+new file mode 100644
+index 0000000..4340a57
+--- /dev/null
++++ b/src/d3d11/d3d11_duo_drs.cpp
+@@ -0,0 +1,246 @@
++#include <algorithm>
++#include <cmath>
++#include <string>
++
++#include "../dxvk/dxvk_device.h"
++#include "../util/log/log.h"
++#include "../util/util_env.h"
++#include "../util/util_small_vector.h"
++#include "../util/util_string.h"
++
++#include "d3d11_context_imm.h"
++#include "d3d11_duo_drs.h"
++#include "d3d11_texture.h"
++
++namespace dxvk {
++
++  static float DuoParseFloatEnv(const char* name, float defaultVal) {
++    std::string v = env::getEnvVar(name);
++    if (v.empty())
++      return defaultVal;
++    try {
++      float f = std::stof(v);
++      if (std::isfinite(f))
++        return f;
++    } catch (...) {}
++    return defaultVal;
++  }
++
++  static int DuoParseIntEnv(const char* name, int defaultVal) {
++    std::string v = env::getEnvVar(name);
++    if (v.empty())
++      return defaultVal;
++    try {
++      return std::stoi(v);
++    } catch (...) {}
++    return defaultVal;
++  }
++
++  static bool DuoParseBoolEnv(const char* name) {
++    std::string v = env::getEnvVar(name);
++    return v == "1" || v == "on" || v == "true" || v == "TRUE";
++  }
++
++  static bool DuoHasStaticRtScale() {
++    float s = DuoParseFloatEnv("DUO_DXVK_RT_SCALE", 1.0f);
++    return s >= 0.25f && s < 0.995f;
++  }
++
++
++  DxvkDrsController::DxvkDrsController() {
++    float targetFps = DuoParseFloatEnv("DUO_DXVK_DRS_TARGET_FPS", 0.0f);
++    if (targetFps <= 0.0f || DuoHasStaticRtScale())
++      return;
++
++    m_targetFps = std::clamp(targetFps, 10.0f, 240.0f);
++    m_targetMs  = 1000.0 / double(m_targetFps);
++    m_minScale  = std::clamp(DuoParseFloatEnv("DUO_DXVK_DRS_MIN_SCALE", 0.50f), 0.375f, 1.00f);
++    m_maxScale  = std::clamp(DuoParseFloatEnv("DUO_DXVK_DRS_MAX_SCALE", 1.00f), m_minScale, 1.00f);
++    m_hysteresis = uint32_t(std::clamp(DuoParseIntEnv("DUO_DXVK_DRS_HYSTERESIS", 30), 5, 600));
++    m_logEnabled = DuoParseBoolEnv("DUO_DXVK_DRS_LOG");
++
++    static constexpr float kLadder[kDuoDrsMaxTiers] = {
++      0.375f, 0.50f, 0.625f, 0.75f, 0.875f, 1.00f
++    };
++
++    m_tiers.reserve(kDuoDrsMaxTiers);
++    for (float s : kLadder) {
++      if (s >= m_minScale - 1e-4f && s <= m_maxScale + 1e-4f)
++        m_tiers.push_back(s);
++    }
++
++    if (m_tiers.empty())
++      m_tiers.push_back(m_maxScale);
++
++    m_nativeTierSlot = kDuoDrsMaxTiers;
++    for (uint32_t i = 0; i < m_tiers.size(); i++) {
++      if (m_tiers[i] >= 0.995f) {
++        m_nativeTierSlot = i;
++        break;
++      }
++    }
++
++    m_currentTier = uint32_t(m_tiers.size() - 1u);
++    m_activeTierAtomic.store(m_currentTier, std::memory_order_relaxed);
++    m_enabled = true;
++
++    Logger::info(str::format(
++      "D3D11 DRS: enabled (target=", m_targetFps, " fps / ", m_targetMs,
++      " ms, min=", m_minScale, ", max=", m_maxScale,
++      ", hysteresis=", m_hysteresis, ", tiers=", m_tiers.size(),
++      ", log=", m_logEnabled ? 1 : 0, ")"));
++  }
++
++
++  DxvkDrsController::~DxvkDrsController() {
++  }
++
++
++  void DxvkDrsController::RegisterTexture(D3D11CommonTexture* texture) {
++    if (!m_enabled || !texture)
++      return;
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    m_textures.push_back(texture);
++  }
++
++
++  void DxvkDrsController::UnregisterTexture(D3D11CommonTexture* texture) {
++    if (!m_enabled || !texture)
++      return;
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    auto it = std::find(m_textures.begin(), m_textures.end(), texture);
++    if (it != m_textures.end()) {
++      *it = m_textures.back();
++      m_textures.pop_back();
++    }
++  }
++
++
++  bool DxvkDrsController::OnPresent(DxvkDevice* dxvkDevice, D3D11ImmediateContext* ctx) {
++    if (!m_enabled || !dxvkDevice || !ctx)
++      return false;
++
++    const auto now = std::chrono::steady_clock::now();
++    const uint64_t gpuIdleUs = dxvkDevice->getGpuIdleTicks();
++
++    if (!m_hasPrevSample) {
++      m_hasPrevSample = true;
++      m_lastPresentTime = now;
++      m_lastGpuIdleUs = gpuIdleUs;
++      return false;
++    }
++
++    const auto wallDur = std::chrono::duration_cast<std::chrono::microseconds>(now - m_lastPresentTime);
++    const uint64_t wallUs = wallDur.count() > 0 ? uint64_t(wallDur.count()) : 0ull;
++    const uint64_t deltaIdleUs = (gpuIdleUs >= m_lastGpuIdleUs) ? (gpuIdleUs - m_lastGpuIdleUs) : 0ull;
++
++    m_lastPresentTime = now;
++    m_lastGpuIdleUs = gpuIdleUs;
++
++    m_frameCount += 1ull;
++    m_frameCountAtomic.store(m_frameCount, std::memory_order_relaxed);
++
++    // Periodically evict cached tier images idle for > 180 frames to stay UMA-friendly.
++    if ((m_frameCount % 60ull) == 0ull) {
++      std::lock_guard<dxvk::mutex> lock(m_mutex);
++      for (D3D11CommonTexture* tex : m_textures)
++        tex->EvictIdleDrsTiers(m_frameCount, kDuoDrsEvictIdleFrames);
++    }
++
++    // Ignore loading-screen stalls or synthetic sub-0.5ms presents.
++    if (wallUs < 500ull || wallUs > 250000ull) {
++      m_carryIdleUs = 0ull;
++      return false;
++    }
++
++    // Compute unbiased GPU busy duration without stalling the pipeline.
++    const uint64_t availIdleUs = deltaIdleUs + m_carryIdleUs;
++    const uint64_t usedIdleUs  = std::min(availIdleUs, wallUs);
++    m_carryIdleUs              = std::min(availIdleUs - usedIdleUs, wallUs);
++    const double   gpuBusyMs   = double(wallUs - usedIdleUs) / 1000.0;
++
++    if (!m_ewmaInitialized) {
++      m_ewmaMs = gpuBusyMs;
++      m_ewmaInitialized = true;
++    } else {
++      constexpr double kAlpha = 0.12;
++      m_ewmaMs = (1.0 - kAlpha) * m_ewmaMs + kAlpha * gpuBusyMs;
++    }
++
++    m_validFrames += 1ull;
++
++    // Brief 15-frame warmup avoids reacting to initial shader/pipeline startup spikes.
++    if (m_validFrames < 15ull)
++      return false;
++
++    const uint32_t downFrames = std::max(10u, m_hysteresis / 2u);
++    const uint32_t upFrames   = std::max(30u, m_hysteresis + 15u);
++
++    uint32_t newTier = m_currentTier;
++
++    if (m_ewmaMs > 0.90 * m_targetMs) {
++      m_overBudgetFrames += 1u;
++      m_underBudgetFrames = 0u;
++      if (m_overBudgetFrames >= downFrames && m_currentTier > 0u) {
++        newTier = m_currentTier - 1u;
++        m_overBudgetFrames = 0u;
++      }
++    } else if (m_ewmaMs < 0.72 * m_targetMs) {
++      m_underBudgetFrames += 1u;
++      m_overBudgetFrames = 0u;
++      if (m_underBudgetFrames >= upFrames && (m_currentTier + 1u) < m_tiers.size()) {
++        newTier = m_currentTier + 1u;
++        m_underBudgetFrames = 0u;
++      }
++    } else {
++      m_overBudgetFrames = 0u;
++      m_underBudgetFrames = 0u;
++    }
++
++    if (newTier == m_currentTier)
++      return false;
++
++    const float oldScale = m_tiers[m_currentTier];
++    const float newScale = m_tiers[newTier];
++    m_currentTier = newTier;
++    m_activeTierAtomic.store(newTier, std::memory_order_release);
++
++    small_vector<Rc<DxvkImage>, 16> newImages;
++    size_t switchedCount = 0u;
++    size_t trackedCount = 0u;
++
++    {
++      std::lock_guard<dxvk::mutex> lock(m_mutex);
++      trackedCount = m_textures.size();
++      for (D3D11CommonTexture* tex : m_textures) {
++        Rc<DxvkImage> created = tex->SetDrsTier(newTier, newScale, m_frameCount);
++        if (created != nullptr)
++          newImages.push_back(std::move(created));
++        if (!tex->IsDrsPinned())
++          switchedCount += 1u;
++      }
++    }
++
++    if (!newImages.empty()) {
++      ctx->InjectCs(DxvkCsQueue::HighPriority, [
++        cImages = std::move(newImages)
++      ] (DxvkContext* dxvkCtx) {
++        for (size_t i = 0; i < cImages.size(); i++)
++          dxvkCtx->initImage(cImages[i], VK_IMAGE_LAYOUT_UNDEFINED);
++      });
++    }
++
++    if (m_logEnabled) {
++      Logger::info(str::format(
++        "D3D11 DRS: frame=", m_frameCount,
++        " tier ", oldScale, " -> ", newScale,
++        " (ewma=", m_ewmaMs, " ms, gpu=", gpuBusyMs,
++        " ms, wall=", double(wallUs) / 1000.0,
++        " ms, target=", m_targetMs, " ms, active=", switchedCount,
++        "/", trackedCount, ")"));
++    }
++
++    return true;
++  }
++
++}
+diff --git a/src/d3d11/d3d11_duo_drs.h b/src/d3d11/d3d11_duo_drs.h
+new file mode 100644
+index 0000000..8e7c088
+--- /dev/null
++++ b/src/d3d11/d3d11_duo_drs.h
+@@ -0,0 +1,112 @@
++#pragma once
++
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++#include <vector>
++
++#include "../util/thread.h"
++#include "../dxvk/dxvk_include.h"
++
++namespace dxvk {
++
++  class DxvkDevice;
++  class D3D11CommonTexture;
++  class D3D11ImmediateContext;
++
++  constexpr uint32_t kDuoDrsMaxTiers = 6u;
++  constexpr uint32_t kDuoDrsTierSlotCount = kDuoDrsMaxTiers + 1u;
++  constexpr uint64_t kDuoDrsEvictIdleFrames = 180ull;
++
++  inline VkExtent3D ComputeDuoDrsExtent(uint32_t baseW, uint32_t baseH, float scale) {
++    if (scale >= 0.995f)
++      return VkExtent3D { baseW, baseH, 1u };
++
++    uint32_t sw = std::max(64u, (uint32_t(baseW * scale + 0.5f) + 1u) & ~1u);
++    uint32_t sh = std::max(64u, (uint32_t(baseH * scale + 0.5f) + 1u) & ~1u);
++    sw = std::min(sw, baseW);
++    sh = std::min(sh, baseH);
++    return VkExtent3D { sw, sh, 1u };
++  }
++
++  /**
++   * \brief Adaptive Dynamic Resolution Scaling (DRS) controller
++   *
++   * Closed-loop GPU-time feedback controller attached to D3D11Device.
++   * Driven at D3D11SwapChain::Present() boundaries without stalling the GPU.
++   */
++  class DxvkDrsController {
++
++  public:
++
++    DxvkDrsController();
++    ~DxvkDrsController();
++
++    bool IsEnabled() const {
++      return m_enabled;
++    }
++
++    bool IsLogEnabled() const {
++      return m_logEnabled;
++    }
++
++    uint32_t GetCurrentTierIndex() const {
++      return m_activeTierAtomic.load(std::memory_order_acquire);
++    }
++
++    float GetTierScale(uint32_t tierIdx) const {
++      if (tierIdx < m_tiers.size())
++        return m_tiers[tierIdx];
++      return 1.0f;
++    }
++
++    uint32_t GetNativeTierSlot() const {
++      return m_nativeTierSlot;
++    }
++
++    uint64_t GetFrameCount() const {
++      return m_frameCountAtomic.load(std::memory_order_relaxed);
++    }
++
++    void RegisterTexture(D3D11CommonTexture* texture);
++    void UnregisterTexture(D3D11CommonTexture* texture);
++
++    /**
++     * \brief Advances closed-loop feedback at Present() boundary.
++     * \returns true if the active DRS scale tier changed and bindings must refresh.
++     */
++    bool OnPresent(DxvkDevice* dxvkDevice, D3D11ImmediateContext* ctx);
++
++  private:
++
++    bool      m_enabled = false;
++    bool      m_logEnabled = false;
++    float     m_targetFps = 0.0f;
++    double    m_targetMs = 0.0;
++    float     m_minScale = 0.50f;
++    float     m_maxScale = 1.00f;
++    uint32_t  m_hysteresis = 30u;
++
++    std::vector<float>    m_tiers;
++    uint32_t              m_currentTier = 0u;
++    uint32_t              m_nativeTierSlot = kDuoDrsMaxTiers;
++    std::atomic<uint32_t> m_activeTierAtomic = { 0u };
++    std::atomic<uint64_t> m_frameCountAtomic = { 0ull };
++
++    bool     m_hasPrevSample = false;
++    bool     m_ewmaInitialized = false;
++    std::chrono::steady_clock::time_point m_lastPresentTime;
++    uint64_t m_lastGpuIdleUs = 0ull;
++    uint64_t m_carryIdleUs = 0ull;
++    uint64_t m_frameCount = 0ull;
++    uint64_t m_validFrames = 0ull;
++    double   m_ewmaMs = 0.0;
++    uint32_t m_overBudgetFrames = 0u;
++    uint32_t m_underBudgetFrames = 0u;
++
++    dxvk::mutex                       m_mutex;
++    std::vector<D3D11CommonTexture*>  m_textures;
++
++  };
++
++}
+diff --git a/src/d3d11/d3d11_initializer.cpp b/src/d3d11/d3d11_initializer.cpp
+index 6b8ca15..3eead03 100644
+--- a/src/d3d11/d3d11_initializer.cpp
++++ b/src/d3d11/d3d11_initializer.cpp
+@@ -160,6 +160,11 @@ namespace dxvk {
+     const D3D11_SUBRESOURCE_DATA*     pInitialData) {
+     std::lock_guard<dxvk::mutex> lock(m_mutex);
+     
++    if (pInitialData != nullptr && pInitialData->pSysMem != nullptr &&
++        unlikely(pTexture->IsDrsManaged())) {
++      pTexture->PinDrsToNative("init-data");
++    }
++
+     // Image migt be null if this is a staging resource
+     Rc<DxvkImage> image = pTexture->GetImage();
+     auto desc = pTexture->Desc();
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index 0b963ae..6744363 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -468,6 +468,11 @@ namespace dxvk {
+       }
+     }
+ 
++    if (unlikely(m_parent->GetDrsController().IsEnabled())) {
++      if (m_parent->GetDrsController().OnPresent(m_device.ptr(), immediateContext))
++        immediateContext->RefreshDrsBindings();
++    }
++
+     return S_OK;
+   }
+ 
+diff --git a/src/d3d11/d3d11_texture.cpp b/src/d3d11/d3d11_texture.cpp
+index 522a474..f7eea68 100644
+--- a/src/d3d11/d3d11_texture.cpp
++++ b/src/d3d11/d3d11_texture.cpp
+@@ -33,6 +33,26 @@ namespace dxvk {
+     return fmt;
+   }
+ 
++  static float DuoParseScaleEnv(const char* name) {
++    std::string v = env::getEnvVar(name);
++    if (v.empty()) return 1.0f;
++    try {
++      float f = std::stof(v);
++      if (f >= 0.25f && f < 0.995f) return f;
++    } catch (...) {}
++    return 1.0f;
++  }
++
++  static float DuoRtScaleFactor() {
++    static const float s = DuoParseScaleEnv("DUO_DXVK_RT_SCALE");
++    return s;
++  }
++
++  static float DuoShadowScaleFactor() {
++    static const float s = DuoParseScaleEnv("DUO_DXVK_SHADOW_SCALE");
++    return s;
++  }
++
+   static bool DuoR16fRtEnabled() {
+     static const bool enabled = [] {
+       std::string v = env::getEnvVar("DUO_DXVK_R16F_RT");
+@@ -83,6 +103,40 @@ namespace dxvk {
+     imageInfo.initialLayout   = VK_IMAGE_LAYOUT_UNDEFINED;
+     imageInfo.shared          = vkImage != VK_NULL_HANDLE;
+ 
++    bool duoDrsEligible = false;
++    // Opt-in global offscreen RT & shadow-map resolution scaling (default 1.0 = disabled).
++    const auto duoSharedMisc = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
++    if (m_dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D &&
++        m_dxgiUsage == 0 && !imageInfo.shared &&
++        m_desc.Usage == D3D11_USAGE_DEFAULT && m_desc.CPUAccessFlags == 0 &&
++        m_desc.MipLevels == 1 && !(m_desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) &&
++        !(m_desc.MiscFlags & duoSharedMisc) &&
++        (m_desc.BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL))) {
++      float scale = 1.0f;
++      if (m_desc.Width == m_desc.Height && m_desc.Width >= 1024) {
++        scale = DuoShadowScaleFactor();
++      } else if (m_desc.Width > m_desc.Height && m_desc.Width >= 1024 && m_desc.Height >= 576) {
++        scale = DuoRtScaleFactor();
++      }
++      if (scale < 0.995f) {
++        uint32_t sw = std::max(64u, (uint32_t(m_desc.Width * scale + 0.5f) + 1u) & ~1u);
++        uint32_t sh = std::max(64u, (uint32_t(m_desc.Height * scale + 0.5f) + 1u) & ~1u);
++        imageInfo.extent.width  = sw;
++        imageInfo.extent.height = sh;
++        m_duoScaleX.store(float(sw) / float(m_desc.Width), std::memory_order_relaxed);
++        m_duoScaleY.store(float(sh) / float(m_desc.Height), std::memory_order_relaxed);
++      } else if (m_device->GetDrsController().IsEnabled() &&
++                 m_desc.ArraySize == 1 &&
++                 m_desc.Width >= 1280 && m_desc.Height >= 720 &&
++                 m_desc.Width != m_desc.Height &&
++                 m_11on12.Resource == nullptr &&
++                 !(m_desc.MiscFlags & (D3D11_RESOURCE_MISC_TEXTURECUBE |
++                                       D3D11_RESOURCE_MISC_GENERATE_MIPS |
++                                       D3D11_RESOURCE_MISC_TILED))) {
++        duoDrsEligible = true;
++      }
++    }
++
+     // Normalise hSharedhandle to INVALID_HANDLE_VALUE to allow passing in nullptr
+     if (hSharedHandle == nullptr)
+       hSharedHandle = INVALID_HANDLE_VALUE;
+@@ -382,10 +436,38 @@ namespace dxvk {
+     if (m_11on12.Resource != nullptr)
+       vkImage = VkImage(m_11on12.VulkanHandle);
+ 
+-    if (!vkImage)
++    if (duoDrsEligible && !vkImage && !imageInfo.shared && m_mapMode == D3D11_COMMON_TEXTURE_MAP_MODE_NONE) {
++      auto& drs = m_device->GetDrsController();
++      uint32_t initTier = drs.GetCurrentTierIndex();
++      float initScale = drs.GetTierScale(initTier);
++
++      m_drs = std::make_unique<DuoDrsTextureState>();
++      m_drs->baseImageInfo = imageInfo;
++      m_drs->baseImageInfo.extent = VkExtent3D { m_desc.Width, m_desc.Height, m_desc.Depth };
++      m_drs->viewFormats = formatFamily;
++      if (m_drs->baseImageInfo.viewFormatCount > 0)
++        m_drs->baseImageInfo.viewFormats = m_drs->viewFormats.Formats;
++      else
++        m_drs->baseImageInfo.viewFormats = nullptr;
++      m_drs->memoryProperties = memoryProperties;
++
++      DxvkImageCreateInfo tierInfo = m_drs->baseImageInfo;
++      VkExtent3D tierExtent = ComputeDuoDrsExtent(m_desc.Width, m_desc.Height, initScale);
++      tierInfo.extent.width = tierExtent.width;
++      tierInfo.extent.height = tierExtent.height;
++
++      m_image = m_device->GetDXVKDevice()->createImage(tierInfo, memoryProperties);
++      m_drs->tiers[initTier].image = m_image;
++      m_drs->tiers[initTier].lastUsedFrame = drs.GetFrameCount();
++      m_drs->activeTier = initTier;
++      m_duoScaleX.store(float(tierExtent.width) / float(m_desc.Width), std::memory_order_relaxed);
++      m_duoScaleY.store(float(tierExtent.height) / float(m_desc.Height), std::memory_order_relaxed);
++      drs.RegisterTexture(this);
++    } else if (!vkImage) {
+       m_image = m_device->GetDXVKDevice()->createImage(imageInfo, memoryProperties);
+-    else
++    } else {
+       m_image = m_device->GetDXVKDevice()->importImage(imageInfo, vkImage, memoryProperties);
++    }
+ 
+     if (m_mapMode == D3D11_COMMON_TEXTURE_MAP_MODE_DIRECT) {
+       m_mapStorage = m_image->storage();
+@@ -402,7 +484,127 @@ namespace dxvk {
+   
+   
+   D3D11CommonTexture::~D3D11CommonTexture() {
+-    
++    if (m_drs != nullptr)
++      m_device->GetDrsController().UnregisterTexture(this);
++  }
++
++  Rc<DxvkImage> D3D11CommonTexture::GetDrsImage() const {
++    std::lock_guard<dxvk::mutex> lock(m_drs->mutex);
++    return m_image;
++  }
++
++  bool D3D11CommonTexture::IsDrsPinned() const {
++    return m_drs == nullptr || m_drs->pinnedNative.load(std::memory_order_acquire);
++  }
++
++  uint64_t D3D11CommonTexture::GetDrsGeneration() const {
++    return m_drs ? m_drs->generation.load(std::memory_order_acquire) : 0ull;
++  }
++
++  Rc<DxvkImage> D3D11CommonTexture::SetDrsTier(uint32_t tierIdx, float scale, uint64_t frameCount) {
++    if (!m_drs || tierIdx >= kDuoDrsTierSlotCount)
++      return nullptr;
++    if (m_drs->pinnedNative.load(std::memory_order_acquire))
++      return nullptr;
++
++    std::lock_guard<dxvk::mutex> lock(m_drs->mutex);
++    if (m_drs->pinnedNative.load(std::memory_order_relaxed))
++      return nullptr;
++
++    if (m_drs->activeTier == tierIdx && m_drs->tiers[tierIdx].image != nullptr) {
++      m_drs->tiers[tierIdx].lastUsedFrame = frameCount;
++      return nullptr;
++    }
++
++    Rc<DxvkImage> createdImage;
++    VkExtent3D tierExtent = ComputeDuoDrsExtent(m_desc.Width, m_desc.Height, scale);
++
++    if (m_drs->tiers[tierIdx].image == nullptr) {
++      DxvkImageCreateInfo tierInfo = m_drs->baseImageInfo;
++      tierInfo.extent.width = tierExtent.width;
++      tierInfo.extent.height = tierExtent.height;
++      createdImage = m_device->GetDXVKDevice()->createImage(tierInfo, m_drs->memoryProperties);
++      m_drs->tiers[tierIdx].image = createdImage;
++    }
++
++    m_drs->tiers[tierIdx].lastUsedFrame = frameCount;
++    m_drs->activeTier = tierIdx;
++    m_image = m_drs->tiers[tierIdx].image;
++    m_duoScaleX.store(float(tierExtent.width) / float(m_desc.Width), std::memory_order_release);
++    m_duoScaleY.store(float(tierExtent.height) / float(m_desc.Height), std::memory_order_release);
++    m_drs->generation.fetch_add(1ull, std::memory_order_acq_rel);
++    return createdImage;
++  }
++
++  bool D3D11CommonTexture::PinDrsToNative(const char* reason) {
++    if (likely(!m_drs))
++      return false;
++    if (m_drs->pinnedNative.load(std::memory_order_acquire))
++      return false;
++
++    Rc<DxvkImage> createdNative;
++    bool switched = false;
++    uint32_t nativeSlot = m_device->GetDrsController().GetNativeTierSlot();
++
++    {
++      std::lock_guard<dxvk::mutex> lock(m_drs->mutex);
++      if (m_drs->pinnedNative.load(std::memory_order_relaxed))
++        return false;
++
++      m_drs->pinnedNative.store(true, std::memory_order_release);
++
++      if (m_drs->activeTier != nativeSlot || m_drs->tiers[nativeSlot].image == nullptr) {
++        if (m_drs->tiers[nativeSlot].image == nullptr) {
++          DxvkImageCreateInfo nativeInfo = m_drs->baseImageInfo;
++          nativeInfo.extent = VkExtent3D { m_desc.Width, m_desc.Height, m_desc.Depth };
++          createdNative = m_device->GetDXVKDevice()->createImage(nativeInfo, m_drs->memoryProperties);
++          m_drs->tiers[nativeSlot].image = createdNative;
++        }
++        m_drs->activeTier = nativeSlot;
++        m_image = m_drs->tiers[nativeSlot].image;
++        m_duoScaleX.store(1.0f, std::memory_order_release);
++        m_duoScaleY.store(1.0f, std::memory_order_release);
++        m_drs->generation.fetch_add(1ull, std::memory_order_acq_rel);
++        switched = true;
++      }
++
++      // Immediately free all non-native cached tiers for this pinned texture.
++      for (uint32_t i = 0; i < kDuoDrsTierSlotCount; i++) {
++        if (i != nativeSlot)
++          m_drs->tiers[i].image = nullptr;
++      }
++    }
++
++    if (createdNative != nullptr) {
++      m_device->GetContext()->InjectCs(DxvkCsQueue::HighPriority, [
++        cImage = std::move(createdNative)
++      ] (DxvkContext* ctx) {
++        ctx->initImage(cImage, VK_IMAGE_LAYOUT_UNDEFINED);
++      });
++    }
++
++    if (m_device->GetDrsController().IsLogEnabled()) {
++      Logger::info(str::format(
++        "D3D11 DRS: pinned texture (", m_desc.Width, "x", m_desc.Height,
++        ", fmt=", m_desc.Format, ") to 1.0 (reason=", reason ? reason : "unknown",
++        ", switched=", switched ? 1 : 0, ")"));
++    }
++
++    return switched;
++  }
++
++  void D3D11CommonTexture::EvictIdleDrsTiers(uint64_t currentFrame, uint64_t idleThreshold) {
++    if (!m_drs)
++      return;
++    std::lock_guard<dxvk::mutex> lock(m_drs->mutex);
++    for (uint32_t i = 0; i < kDuoDrsTierSlotCount; i++) {
++      if (i == m_drs->activeTier || m_drs->tiers[i].image == nullptr)
++        continue;
++      if (currentFrame > m_drs->tiers[i].lastUsedFrame &&
++          (currentFrame - m_drs->tiers[i].lastUsedFrame) > idleThreshold) {
++        m_drs->tiers[i].image = nullptr;
++      }
++    }
+   }
+   
+   
+@@ -542,20 +744,35 @@ namespace dxvk {
+     if (!m_ubwcNarrowed.load(std::memory_order_acquire))
+       return;
+ 
+-    if (m_image) {
+-      DXGI_VK_FORMAT_FAMILY fullFamily = m_device->LookupFamily(m_desc.Format, GetFormatMode());
+-      fullFamily.Add(ViewFormat);
++    small_vector<Rc<DxvkImage>, kDuoDrsTierSlotCount> imagesToExpand;
++    DXGI_VK_FORMAT_FAMILY fullFamily = m_device->LookupFamily(m_desc.Format, GetFormatMode());
++    fullFamily.Add(ViewFormat);
++
++    if (m_drs != nullptr) {
++      std::lock_guard<dxvk::mutex> drsLock(m_drs->mutex);
++      m_drs->viewFormats = fullFamily;
++      m_drs->baseImageInfo.viewFormatCount = m_drs->viewFormats.FormatCount;
++      m_drs->baseImageInfo.viewFormats = m_drs->viewFormats.Formats;
++      for (uint32_t i = 0; i < kDuoDrsTierSlotCount; i++) {
++        if (m_drs->tiers[i].image != nullptr)
++          imagesToExpand.push_back(m_drs->tiers[i].image);
++      }
++    } else if (m_image != nullptr) {
++      imagesToExpand.push_back(m_image);
++    }
+ 
++    if (!imagesToExpand.empty()) {
+       m_device->FlushInitCommands();
+       auto chunk = m_device->AllocCsChunk(DxvkCsChunkFlag::SingleUse);
+       chunk->push([
+-        cImage  = m_image,
++        cImages = std::move(imagesToExpand),
+         cFamily = fullFamily
+       ] (DxvkContext* ctx) {
+         DxvkImageUsageInfo usageInfo;
+         usageInfo.viewFormatCount = cFamily.FormatCount;
+         usageInfo.viewFormats     = cFamily.Formats;
+-        ctx->ensureImageCompatibility(cImage, usageInfo);
++        for (size_t i = 0; i < cImages.size(); i++)
++          ctx->ensureImageCompatibility(cImages[i], usageInfo);
+       });
+       m_device->GetContext()->InjectCsChunk(DxvkCsQueue::HighPriority, std::move(chunk), true);
+       Logger::info(str::format("D3D11: UBWC typeless fallback expanded format ", m_desc.Format,
+diff --git a/src/d3d11/d3d11_texture.h b/src/d3d11/d3d11_texture.h
+index 3610716..8b7861b 100644
+--- a/src/d3d11/d3d11_texture.h
++++ b/src/d3d11/d3d11_texture.h
+@@ -3,11 +3,16 @@
+ #include "../util/util_small_vector.h"
+ 
+ #include "../dxvk/dxvk_cs.h"
++#include "../dxgi/dxgi_format.h"
+ #include "../dxvk/dxvk_device.h"
+ 
+ #include "../d3d10/d3d10_texture.h"
+ 
++#include <array>
++#include <memory>
++
+ #include "d3d11_device_child.h"
++#include "d3d11_duo_drs.h"
+ #include "d3d11_interfaces.h"
+ #include "d3d11_on_12.h"
+ #include "d3d11_resource.h"
+@@ -251,7 +256,9 @@ namespace dxvk {
+      * \returns The DXVK image
+      */
+     Rc<DxvkImage> GetImage() const {
+-      return m_image;
++      if (likely(!m_drs))
++        return m_image;
++      return GetDrsImage();
+     }
+     
+     /**
+@@ -568,6 +575,19 @@ namespace dxvk {
+     VkFormat GetSdrRtOverrideFormat() const {
+       return m_sdrRtOverrideFmt;
+     }
++
++    float GetDuoScaleX() const { return m_duoScaleX.load(std::memory_order_relaxed); }
++    float GetDuoScaleY() const { return m_duoScaleY.load(std::memory_order_relaxed); }
++    bool IsDuoScaled() const {
++      return m_duoScaleX.load(std::memory_order_relaxed) != 1.0f
++          || m_duoScaleY.load(std::memory_order_relaxed) != 1.0f;
++    }
++    bool IsDrsManaged() const { return m_drs != nullptr; }
++    bool IsDrsPinned() const;
++    uint64_t GetDrsGeneration() const;
++    Rc<DxvkImage> SetDrsTier(uint32_t tierIdx, float scale, uint64_t frameCount);
++    bool PinDrsToNative(const char* reason);
++    void EvictIdleDrsTiers(uint64_t currentFrame, uint64_t idleThreshold);
+     
+     /**
+      * \brief Retrieves D3D11on12 resource info
+@@ -645,7 +665,28 @@ namespace dxvk {
+     VkFormat                      m_ubwcFmt0 = VK_FORMAT_UNDEFINED;
+     VkFormat                      m_ubwcFmt1 = VK_FORMAT_UNDEFINED;
+     VkFormat                      m_sdrRtOverrideFmt = VK_FORMAT_UNDEFINED;
++    std::atomic<float>            m_duoScaleX = { 1.0f };
++    std::atomic<float>            m_duoScaleY = { 1.0f };
+     dxvk::mutex                   m_ubwcMutex;
++
++    struct DuoDrsTierEntry {
++      Rc<DxvkImage> image;
++      uint64_t      lastUsedFrame = 0ull;
++    };
++
++    struct DuoDrsTextureState {
++      DxvkImageCreateInfo   baseImageInfo = { };
++      DXGI_VK_FORMAT_FAMILY viewFormats = { };
++      VkMemoryPropertyFlags memoryProperties = 0u;
++      std::array<DuoDrsTierEntry, kDuoDrsTierSlotCount> tiers = { };
++      uint32_t              activeTier = 0u;
++      std::atomic<uint64_t> generation = { 1ull };
++      std::atomic<bool>     pinnedNative = { false };
++      mutable dxvk::mutex   mutex;
++    };
++    std::unique_ptr<DuoDrsTextureState> m_drs;
++
++    Rc<DxvkImage> GetDrsImage() const;
+     struct MirrorInfo {
+       uint64_t targetId = 0;
+       uint64_t targetWriteGen = 0;
+diff --git a/src/d3d11/d3d11_view.h b/src/d3d11/d3d11_view.h
+index dbd54d3..df7f65f 100644
+--- a/src/d3d11/d3d11_view.h
++++ b/src/d3d11/d3d11_view.h
+@@ -1,5 +1,10 @@
+ #pragma once
+ 
++#include <atomic>
++#include <memory>
++
++#include "../dxvk/dxvk_image.h"
++#include "../util/thread.h"
+ #include "d3d11_include.h"
+ 
+ namespace dxvk {
+@@ -78,4 +83,10 @@ namespace dxvk {
+     return a && b && CheckViewOverlap(a->GetViewInfo(), b->GetViewInfo());
+   }
+ 
++  struct DuoDrsViewState {
++    DxvkImageViewKey      viewKey = { };
++    std::atomic<uint64_t> generation = { 0ull };
++    dxvk::mutex           mutex;
++  };
++
+ }
+diff --git a/src/d3d11/d3d11_view_dsv.cpp b/src/d3d11/d3d11_view_dsv.cpp
+index ba6523e..5bc3842 100644
+--- a/src/d3d11/d3d11_view_dsv.cpp
++++ b/src/d3d11/d3d11_view_dsv.cpp
+@@ -102,8 +102,42 @@ namespace dxvk {
+     if (m_desc.Flags & D3D11_DSV_READ_ONLY_STENCIL)
+       m_info.Image.Aspects &= ~VK_IMAGE_ASPECT_STENCIL_BIT;
+ 
++    auto texture = GetCommonTexture(pResource);
++    m_duoScaleX = texture->GetDuoScaleX();
++    m_duoScaleY = texture->GetDuoScaleY();
++    if (unlikely(texture->IsDrsManaged())) {
++      m_drsTexture = texture;
++      m_drsState = std::make_unique<DuoDrsViewState>();
++      m_drsState->viewKey = viewInfo;
++      m_drsState->generation.store(texture->GetDrsGeneration(), std::memory_order_relaxed);
++    }
+     // Create the underlying image view object
+-    m_view = GetCommonTexture(pResource)->GetImage()->createView(viewInfo);
++    m_view = texture->GetImage()->createView(viewInfo);
++  }
++
++  float D3D11DepthStencilView::GetDuoScaleX() const {
++    return m_drsTexture ? m_drsTexture->GetDuoScaleX() : m_duoScaleX;
++  }
++
++  float D3D11DepthStencilView::GetDuoScaleY() const {
++    return m_drsTexture ? m_drsTexture->GetDuoScaleY() : m_duoScaleY;
++  }
++
++  bool D3D11DepthStencilView::IsDrsViewStale() const {
++    if (likely(!m_drsTexture))
++      return false;
++    return m_drsState->generation.load(std::memory_order_acquire) != m_drsTexture->GetDrsGeneration();
++  }
++
++  Rc<DxvkImageView> D3D11DepthStencilView::GetDrsImageView() const {
++    std::lock_guard<dxvk::mutex> lock(m_drsState->mutex);
++    uint64_t texGen = m_drsTexture->GetDrsGeneration();
++    if (m_drsState->generation.load(std::memory_order_relaxed) != texGen) {
++      Rc<DxvkImage> img = m_drsTexture->GetImage();
++      m_view = img->createView(m_drsState->viewKey);
++      m_drsState->generation.store(texGen, std::memory_order_release);
++    }
++    return m_view;
+   }
+   
+   
+diff --git a/src/d3d11/d3d11_view_dsv.h b/src/d3d11/d3d11_view_dsv.h
+index 1b4c71e..58ccec2 100644
+--- a/src/d3d11/d3d11_view_dsv.h
++++ b/src/d3d11/d3d11_view_dsv.h
+@@ -10,6 +10,7 @@
+ namespace dxvk {
+   
+   class D3D11Device;
++  class D3D11CommonTexture;
+   
+   /**
+    * \brief Depth-stencil view
+@@ -46,13 +47,20 @@ namespace dxvk {
+     }
+     
+     Rc<DxvkImageView> GetImageView() const {
+-      return m_view;
++      if (likely(!m_drsTexture))
++        return m_view;
++      return GetDrsImageView();
+     }
+     
+     UINT GetSampleCount() const {
+       return UINT(m_view->image()->info().sampleCount);
+     }
+ 
++    float GetDuoScaleX() const;
++    float GetDuoScaleY() const;
++    D3D11CommonTexture* GetDrsTexture() const { return m_drsTexture; }
++    bool IsDrsViewStale() const;
++
+     VkImageAspectFlags GetWritableAspectMask() const {
+       VkImageAspectFlags mask = m_view->formatInfo()->aspectMask;
+       if (m_desc.Flags & D3D11_DSV_READ_ONLY_DEPTH)   mask &= ~VK_IMAGE_ASPECT_DEPTH_BIT;
+@@ -81,9 +89,15 @@ namespace dxvk {
+     ID3D11Resource*                   m_resource;
+     D3D11_DEPTH_STENCIL_VIEW_DESC     m_desc;
+     D3D11_VK_VIEW_INFO                m_info;
+-    Rc<DxvkImageView>                 m_view;
++    mutable Rc<DxvkImageView>         m_view;
++    float                             m_duoScaleX = 1.0f;
++    float                             m_duoScaleY = 1.0f;
++    D3D11CommonTexture*               m_drsTexture = nullptr;
++    std::unique_ptr<DuoDrsViewState>  m_drsState;
+     D3D10DepthStencilView             m_d3d10;
+ 
++    Rc<DxvkImageView> GetDrsImageView() const;
++
+     D3DDestructionNotifier            m_destructionNotifier;
+ 
+     VkImageLayout GetViewLayout() const;
+diff --git a/src/d3d11/d3d11_view_rtv.cpp b/src/d3d11/d3d11_view_rtv.cpp
+index f1d1cdb..f5febc3 100644
+--- a/src/d3d11/d3d11_view_rtv.cpp
++++ b/src/d3d11/d3d11_view_rtv.cpp
+@@ -119,9 +119,42 @@ namespace dxvk {
+     }
+     texture->EnsureViewFormat(viewInfo.format);
+ 
++    m_duoScaleX = texture->GetDuoScaleX();
++    m_duoScaleY = texture->GetDuoScaleY();
++    if (unlikely(texture->IsDrsManaged())) {
++      m_drsTexture = texture;
++      m_drsState = std::make_unique<DuoDrsViewState>();
++      m_drsState->viewKey = viewInfo;
++      m_drsState->generation.store(texture->GetDrsGeneration(), std::memory_order_relaxed);
++    }
+     // Create the underlying image view object
+     m_view = texture->GetImage()->createView(viewInfo);
+   }
++
++  float D3D11RenderTargetView::GetDuoScaleX() const {
++    return m_drsTexture ? m_drsTexture->GetDuoScaleX() : m_duoScaleX;
++  }
++
++  float D3D11RenderTargetView::GetDuoScaleY() const {
++    return m_drsTexture ? m_drsTexture->GetDuoScaleY() : m_duoScaleY;
++  }
++
++  bool D3D11RenderTargetView::IsDrsViewStale() const {
++    if (likely(!m_drsTexture))
++      return false;
++    return m_drsState->generation.load(std::memory_order_acquire) != m_drsTexture->GetDrsGeneration();
++  }
++
++  Rc<DxvkImageView> D3D11RenderTargetView::GetDrsImageView() const {
++    std::lock_guard<dxvk::mutex> lock(m_drsState->mutex);
++    uint64_t texGen = m_drsTexture->GetDrsGeneration();
++    if (m_drsState->generation.load(std::memory_order_relaxed) != texGen) {
++      Rc<DxvkImage> img = m_drsTexture->GetImage();
++      m_view = img->createView(m_drsState->viewKey);
++      m_drsState->generation.store(texGen, std::memory_order_release);
++    }
++    return m_view;
++  }
+   
+   
+   D3D11RenderTargetView::~D3D11RenderTargetView() {
+diff --git a/src/d3d11/d3d11_view_rtv.h b/src/d3d11/d3d11_view_rtv.h
+index 377da30..b4b802c 100644
+--- a/src/d3d11/d3d11_view_rtv.h
++++ b/src/d3d11/d3d11_view_rtv.h
+@@ -10,6 +10,7 @@
+ namespace dxvk {
+   
+   class D3D11Device;
++  class D3D11CommonTexture;
+   
+   /**
+    * \brief Render target view
+@@ -48,13 +49,20 @@ namespace dxvk {
+     }
+     
+     Rc<DxvkImageView> GetImageView() const {
+-      return m_view;
++      if (likely(!m_drsTexture))
++        return m_view;
++      return GetDrsImageView();
+     }
+     
+     UINT GetSampleCount() const {
+       return UINT(m_view->image()->info().sampleCount);
+     }
+ 
++    float GetDuoScaleX() const;
++    float GetDuoScaleY() const;
++    D3D11CommonTexture* GetDrsTexture() const { return m_drsTexture; }
++    bool IsDrsViewStale() const;
++
+     D3D10RenderTargetView* GetD3D10Iface() {
+       return &m_d3d10;
+     }
+@@ -79,9 +87,15 @@ namespace dxvk {
+     ID3D11Resource*                   m_resource;
+     D3D11_RENDER_TARGET_VIEW_DESC1    m_desc;
+     D3D11_VK_VIEW_INFO                m_info;
+-    Rc<DxvkImageView>                 m_view;
++    mutable Rc<DxvkImageView>         m_view;
++    float                             m_duoScaleX = 1.0f;
++    float                             m_duoScaleY = 1.0f;
++    D3D11CommonTexture*               m_drsTexture = nullptr;
++    std::unique_ptr<DuoDrsViewState>  m_drsState;
+     D3D10RenderTargetView             m_d3d10;
+ 
++    Rc<DxvkImageView> GetDrsImageView() const;
++
+     D3DDestructionNotifier            m_destructionNotifier;
+ 
+   };
+diff --git a/src/d3d11/d3d11_view_srv.cpp b/src/d3d11/d3d11_view_srv.cpp
+index abd4dda..705902f 100644
+--- a/src/d3d11/d3d11_view_srv.cpp
++++ b/src/d3d11/d3d11_view_srv.cpp
+@@ -182,10 +182,33 @@ namespace dxvk {
+       }
+       texture->EnsureViewFormat(viewInfo.format);
+ 
++      if (unlikely(texture->IsDrsManaged())) {
++        m_drsTexture = texture;
++        m_drsState = std::make_unique<DuoDrsViewState>();
++        m_drsState->viewKey = viewInfo;
++        m_drsState->generation.store(texture->GetDrsGeneration(), std::memory_order_relaxed);
++      }
+       // Create the underlying image view object
+       m_imageView = texture->GetImage()->createView(viewInfo);
+     }
+   }
++
++  bool D3D11ShaderResourceView::IsDrsViewStale() const {
++    if (likely(!m_drsTexture))
++      return false;
++    return m_drsState->generation.load(std::memory_order_acquire) != m_drsTexture->GetDrsGeneration();
++  }
++
++  Rc<DxvkImageView> D3D11ShaderResourceView::GetDrsImageView() const {
++    std::lock_guard<dxvk::mutex> lock(m_drsState->mutex);
++    uint64_t texGen = m_drsTexture->GetDrsGeneration();
++    if (m_drsState->generation.load(std::memory_order_relaxed) != texGen) {
++      Rc<DxvkImage> img = m_drsTexture->GetImage();
++      m_imageView = img->createView(m_drsState->viewKey);
++      m_drsState->generation.store(texGen, std::memory_order_release);
++    }
++    return m_imageView;
++  }
+   
+   
+   D3D11ShaderResourceView::~D3D11ShaderResourceView() {
+diff --git a/src/d3d11/d3d11_view_srv.h b/src/d3d11/d3d11_view_srv.h
+index 0446d4d..de44275 100644
+--- a/src/d3d11/d3d11_view_srv.h
++++ b/src/d3d11/d3d11_view_srv.h
+@@ -10,6 +10,7 @@
+ namespace dxvk {
+   
+   class D3D11Device;
++  class D3D11CommonTexture;
+   
+   /**
+    * \brief Shader resource view
+@@ -58,9 +59,14 @@ namespace dxvk {
+     }
+     
+     Rc<DxvkImageView> GetImageView() const {
+-      return m_imageView;
++      if (likely(!m_drsTexture))
++        return m_imageView;
++      return GetDrsImageView();
+     }
+ 
++    D3D11CommonTexture* GetDrsTexture() const { return m_drsTexture; }
++    bool IsDrsViewStale() const;
++
+     D3D10ShaderResourceView* GetD3D10Iface() {
+       return &m_d3d10;
+     }
+@@ -86,9 +92,13 @@ namespace dxvk {
+     D3D11_SHADER_RESOURCE_VIEW_DESC1  m_desc;
+     D3D11_VK_VIEW_INFO                m_info;
+     Rc<DxvkBufferView>                m_bufferView;
+-    Rc<DxvkImageView>                 m_imageView;
++    mutable Rc<DxvkImageView>         m_imageView;
++    D3D11CommonTexture*               m_drsTexture = nullptr;
++    std::unique_ptr<DuoDrsViewState>  m_drsState;
+     D3D10ShaderResourceView           m_d3d10;
+ 
++    Rc<DxvkImageView> GetDrsImageView() const;
++
+     D3DDestructionNotifier            m_destructionNotifier;
+ 
+   };
+diff --git a/src/d3d11/meson.build b/src/d3d11/meson.build
+index 20bec08..9489e27 100644
+--- a/src/d3d11/meson.build
++++ b/src/d3d11/meson.build
+@@ -34,6 +34,7 @@ d3d11_src = [
+   'd3d11_cuda.cpp',
+   'd3d11_depth_stencil.cpp',
+   'd3d11_device.cpp',
++  'd3d11_duo_drs.cpp',
+   'd3d11_enums.cpp',
+   'd3d11_features.cpp',
+   'd3d11_fence.cpp',
+diff --git a/src/dxvk/dxvk_device.h b/src/dxvk/dxvk_device.h
+index b22380a..2ffe151 100644
+--- a/src/dxvk/dxvk_device.h
++++ b/src/dxvk/dxvk_device.h
+@@ -466,6 +466,10 @@ namespace dxvk {
+      */
+     DxvkStatCounters getStatCounters();
+ 
++    uint64_t getGpuIdleTicks() const {
++      return m_submissionQueue.gpuIdleTicks();
++    }
++
+     /**
+      * \brief Queries memory statistics
+      *

@@ -319,6 +319,13 @@ build_all() {
             echo "Applying $(basename "$p6")..."
             (cd "$dxvk_src" && patch -p1 < "$p6")
         fi
+        # Note: 0008 stacks cleanly on 0001..0006 and supersedes 0007's static RT/shadow scaler
+        # while adding closed-loop adaptive DRS (0007 overlapped 0002/0003/0005 hunks).
+        local p8="$REPO/patches/dxvk/0008-d3d11-adaptive-drs-gpu-feedback.patch"
+        if [ -f "$p8" ] && [ ! -f "$dxvk_src/src/d3d11/d3d11_duo_drs.h" ]; then
+            echo "Applying $(basename "$p8")..."
+            (cd "$dxvk_src" && patch -p1 < "$p8")
+        fi
         # LLVM 23 libc++ compatibility fixes:
         # 1) tightened transitive <algorithm> includes (std::transform)
         if ! grep -q '#include <algorithm>' "$dxvk_src/src/util/config/config.cpp"; then
