@@ -17,6 +17,7 @@ CPU_MODE="box64-tuned"
 CPU_SET="0"
 LEDGER_CPU_SET="0"
 GPU_MODE="dxvk"
+GPU_SET="0"
 RES_MODE="675p"
 RES_SET="0"
 WINDOW_MODE="borderless"
@@ -162,7 +163,7 @@ while [ $# -gt 0 ]; do
         --prefix)         PREFIX="${2:-}"; shift 2 ;;
         --runtime)        RUNTIME_MODE="${2:-auto}"; shift 2 ;;
         --cpu)            CPU_MODE="${2:-box64-tuned}"; CPU_SET="1"; shift 2 ;;
-        --gpu)            GPU_MODE="${2:-dxvk}"; shift 2 ;;
+        --gpu)            GPU_MODE="${2:-dxvk}"; GPU_SET="1"; shift 2 ;;
         --res)            RES_MODE="${2:-675p}"; RES_SET="1"; shift 2 ;;
         --window-mode)    WINDOW_MODE="${2:-borderless}"; shift 2 ;;
         --borderless)     WINDOW_MODE="borderless"; shift ;;
@@ -580,6 +581,17 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     LEDGER_STEAM_MODE="${lline#SMODE=}"
                 fi
                 ;;
+            GPU=*)
+                # Promote DuoSteam UI's legacy zero-initialized default (--gpu dxvk-sarek) to the
+                # ledger's verified backend (e.g. "dxvk" = DXVK 2.7.1 0001..0007) so UI launches
+                # never silently downgrade verified titles to DXVK-Sarek v1.14.1!
+                if [ "${lline#GPU=}" = "dxvk" ] && [ "$GPU_MODE" = "dxvk-sarek" ]; then
+                    GPU_MODE="dxvk"
+GPU_SET="0"
+                elif [ "$GPU_SET" = "0" ] && [ -n "${lline#GPU=}" ]; then
+                    GPU_MODE="${lline#GPU=}"
+                fi
+                ;;
             ARG=*)
                 LEDGER_EXTRA_ARGS+=("${lline#ARG=}")
                 ;;
@@ -687,6 +699,11 @@ try:
                 sm = g["steamMode"].strip()
                 if sm in ("auto", "shim", "real", "none"):
                     print("SMODE=" + sm)
+            tb = g.get("testedBackend") or g.get("gpu")
+            if isinstance(tb, str):
+                tb = tb.strip().lower()
+                if tb in ("dxvk", "dxvk-sarek", "wined3d-gl", "wined3d-vk", "native"):
+                    print("GPU=" + tb)
             if "extraArgs" in g and isinstance(g["extraArgs"], list):
                 for item in g["extraArgs"]:
                     s = str(item).strip()
@@ -2334,6 +2351,7 @@ if [ "$RUNTIME_KIND" = "wine-pe" ] && \
             RUNTIME_KIND="3dmark-ipc"
             if [ "$GPU_MODE" = "dxvk-sarek" ]; then
                 GPU_MODE="dxvk"
+GPU_SET="0"
             fi
             [ -z "$TU_DEBUG_OPT" ] && TU_DEBUG_OPT="noconform"
         fi
