@@ -52,6 +52,35 @@ enum class WindowMode {
     Windowed = 1,
 };
 
+enum class DrsMode {
+    Off = 0,
+    Auto = 1,
+};
+
+inline QString drsModeKey(DrsMode m) {
+    switch (m) {
+    case DrsMode::Auto: return QStringLiteral("auto");
+    case DrsMode::Off: break;
+    }
+    return QStringLiteral("off");
+}
+
+inline QString drsModeLabel(DrsMode m) {
+    switch (m) {
+    case DrsMode::Auto: return QStringLiteral("Auto (Match FPS)");
+    case DrsMode::Off: break;
+    }
+    return QStringLiteral("Off");
+}
+
+inline DrsMode parseDrsMode(const QString &s) {
+    const QString low = s.trimmed().toLower();
+    if (low == QLatin1String("auto") || low == QLatin1String("on") ||
+        low == QLatin1String("1") || low == QLatin1String("true"))
+        return DrsMode::Auto;
+    return DrsMode::Off;
+}
+
 enum class GamepadFaceLayout {
     GlobalDefault = 0,
     MatchLabels = 1,    // Swaps A<->B & X<->Y to match Retroid Duo Lite printed labels
@@ -355,12 +384,12 @@ inline QString graphicsBackendKey(GraphicsBackend g) {
 
 inline QString graphicsBackendLabel(GraphicsBackend g) {
     switch (g) {
-    case GraphicsBackend::DxvkSarek: return QStringLiteral("DXVK-Sarek");
-    case GraphicsBackend::DxvkMainline: return QStringLiteral("DXVK (Default)");
+    case GraphicsBackend::DxvkSarek: return QStringLiteral("DXVK-Sarek (Legacy)");
+    case GraphicsBackend::DxvkMainline: return QStringLiteral("DXVK 2.7.1 (Recommended)");
     case GraphicsBackend::WineD3dGl: return QStringLiteral("OpenGL");
     case GraphicsBackend::Native: return QStringLiteral("Vulkan / GL");
     }
-    return QStringLiteral("DXVK (Default)");
+    return QStringLiteral("DXVK 2.7.1 (Recommended)");
 }
 
 inline GraphicsBackend parseGraphicsBackend(const QString &s) {
@@ -564,6 +593,13 @@ struct HardwareTestRecord {
     qint64 testedEpochMs = 0;
     QString notes;
     QString source = QStringLiteral("user"); // "bundled" | "user"
+    // Optional bundled hardware_compat_ledger.json launch defaults (never overrides user-customized entries)
+    QString ledgerBackend;
+    QString ledgerRes;
+    QString ledgerCpu;
+    QString ledgerSteamMode;
+    int ledgerFpsCap = -1;
+    QString ledgerDrsMode;
 
     bool isTested() const {
         return status != CompatTestStatus::Untested &&
@@ -650,6 +686,15 @@ struct HardwareTestRecord {
         r.source = o.value(QStringLiteral("source")).toString(QStringLiteral("user")).trimmed();
         if (r.source != QLatin1String("bundled"))
             r.source = QStringLiteral("user");
+        r.ledgerBackend = o.value(QStringLiteral("testedBackend")).toString().trimmed();
+        r.ledgerRes = o.value(QStringLiteral("res")).toString().trimmed();
+        if (r.ledgerRes.isEmpty())
+            r.ledgerRes = o.value(QStringLiteral("testedRes")).toString().trimmed();
+        r.ledgerCpu = o.value(QStringLiteral("cpu")).toString().trimmed();
+        r.ledgerSteamMode = o.value(QStringLiteral("steamMode")).toString().trimmed();
+        if (o.contains(QStringLiteral("fpsCap")) && o.value(QStringLiteral("fpsCap")).isDouble())
+            r.ledgerFpsCap = o.value(QStringLiteral("fpsCap")).toInt(-1);
+        r.ledgerDrsMode = o.value(QStringLiteral("drsMode")).toString().trimmed();
         return r;
     }
 };
@@ -817,6 +862,7 @@ struct GameLaunchConfig {
     ResolutionPreset resolution = ResolutionPreset::Res675p;
     WindowMode windowMode = WindowMode::BorderlessFullscreen;
     FpsCap fpsCap = FpsCap::Fps60;
+    DrsMode drsMode = DrsMode::Off;
     SteamMode steamMode = SteamMode::LowRamShim;
     GamepadFaceLayout faceButtonLayout = GamepadFaceLayout::GlobalDefault;
     bool pinA73BigCores = true;
@@ -836,6 +882,7 @@ struct GameLaunchConfig {
         o.insert(QStringLiteral("resolution"), resolutionKey(resolution));
         o.insert(QStringLiteral("windowMode"), windowModeKey(windowMode));
         o.insert(QStringLiteral("fpsCap"), fpsCapValue(fpsCap));
+        o.insert(QStringLiteral("drsMode"), drsModeKey(drsMode));
         o.insert(QStringLiteral("steamMode"), steamModeKey(steamMode));
         o.insert(QStringLiteral("faceButtonLayout"), gamepadFaceLayoutKey(faceButtonLayout));
         o.insert(QStringLiteral("pinA73BigCores"), pinA73BigCores);
@@ -862,6 +909,8 @@ struct GameLaunchConfig {
             c.windowMode = parseWindowMode(o.value(QStringLiteral("windowMode")).toString());
         if (o.contains(QStringLiteral("fpsCap")))
             c.fpsCap = parseFpsCap(o.value(QStringLiteral("fpsCap")).toInt(60));
+        if (o.contains(QStringLiteral("drsMode")))
+            c.drsMode = parseDrsMode(o.value(QStringLiteral("drsMode")).toString());
         if (o.contains(QStringLiteral("steamMode")))
             c.steamMode = parseSteamMode(o.value(QStringLiteral("steamMode")).toString());
         if (o.contains(QStringLiteral("faceButtonLayout")))
@@ -881,11 +930,14 @@ struct GameLaunchConfig {
     }
 
     QString summaryString() const {
-        return QStringLiteral("%1 · %2 · %3 · %4")
-            .arg(graphicsBackendLabel(graphicsBackend),
-                 resolutionKey(resolution),
-                 windowMode == WindowMode::BorderlessFullscreen ? QStringLiteral("Borderless") : QStringLiteral("Windowed"),
-                 fpsCapLabel(fpsCap));
+        QString base = QStringLiteral("%1 · %2 · %3 · %4")
+                           .arg(graphicsBackendLabel(graphicsBackend),
+                                resolutionKey(resolution),
+                                windowMode == WindowMode::BorderlessFullscreen ? QStringLiteral("Borderless") : QStringLiteral("Windowed"),
+                                fpsCapLabel(fpsCap));
+        if (drsMode == DrsMode::Auto)
+            base += QStringLiteral(" · DRS Auto");
+        return base;
     }
 
     QString playerSummaryString() const {

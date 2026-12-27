@@ -8,6 +8,25 @@ set -euo pipefail
 
 VERSION="2.0.0"
 
+_profile_now_ms() {
+    local t
+    t="$(date +%s%3N 2>/dev/null || true)"
+    if [[ "$t" =~ ^[0-9]+$ ]]; then
+        printf '%s' "$t"
+    else
+        printf '%s000' "$(date +%s)"
+    fi
+}
+PROFILE_START_MS=""
+PROFILE_PREFIX_START_MS=""
+PROFILE_PREFIX_DONE_MS=""
+PROFILE_STEAM_START_MS=""
+PROFILE_STEAM_DONE_MS=""
+PROFILE_EXEC_MS=""
+if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
+    PROFILE_START_MS="$(_profile_now_ms)"
+fi
+
 EXE=""
 APPID="0"
 GAME_ID=""
@@ -23,6 +42,24 @@ RES_SET="0"
 WINDOW_MODE="borderless"
 FPS_CAP="0"
 FPS_SET="0"
+DRS_ENABLE="0"
+DRS_SET="0"
+LEDGER_DRS_MODE=""
+DRS_TARGET_FPS_EXPLICIT="0"
+if [ -n "${DUO_DXVK_DRS_TARGET_FPS:-}" ]; then
+    DRS_TARGET_FPS_EXPLICIT="1"
+    if [ "${DUO_DXVK_DRS_TARGET_FPS}" != "0" ]; then
+        DRS_ENABLE="1"
+    fi
+fi
+DRS_MIN_SCALE_EXPLICIT="0"
+if [ -n "${DUO_DXVK_DRS_MIN_SCALE:-}" ]; then DRS_MIN_SCALE_EXPLICIT="1"; fi
+DRS_MAX_SCALE_EXPLICIT="0"
+if [ -n "${DUO_DXVK_DRS_MAX_SCALE:-}" ]; then DRS_MAX_SCALE_EXPLICIT="1"; fi
+DXVK_MAX_VRAM_EXPLICIT="0"
+DXVK_MAX_VRAM_OPT="${DUO_DXVK_MAX_VRAM_MB:-}"
+if [ -n "$DXVK_MAX_VRAM_OPT" ]; then DXVK_MAX_VRAM_EXPLICIT="1"; fi
+LEDGER_DXVK_MAX_VRAM_MB=""
 STEAM_MODE="shim"
 STEAM_MODE_EXPLICIT="0"
 STEAM_AUTO_ESCALATED="0"
@@ -132,6 +169,7 @@ Options:
   --window-mode <mode>      borderless | windowed (default: borderless on top DSI-1 1200x675)
   --borderless              Shorthand alias for --window-mode borderless
   --fps <int>               0 | 30 | 40 | 60 (default: 0 = uncapped)
+  --drs <0|1>               Enable DXVK 2.7.1 Adaptive DRS matching FPS target (default: 0)
   --steam-mode <mode>       auto | shim | real | none (default: shim; auto-escalates DRM -> real)
   --account-name <name>     Real Steam account/persona name for Goldberg configs.user.ini
   --steamid64 <uint64>      Real SteamID64 for Goldberg configs.user.ini
@@ -168,6 +206,14 @@ while [ $# -gt 0 ]; do
         --window-mode)    WINDOW_MODE="${2:-borderless}"; shift 2 ;;
         --borderless)     WINDOW_MODE="borderless"; shift ;;
         --fps)            FPS_CAP="${2:-0}"; FPS_SET="1"; shift 2 ;;
+        --drs)
+            case "${2:-0}" in
+                1|auto|on|true) DRS_ENABLE="1" ;;
+                *)              DRS_ENABLE="0" ;;
+            esac
+            DRS_SET="1"
+            shift 2
+            ;;
         --steam-mode)     STEAM_MODE="${2:-shim}"; STEAM_MODE_EXPLICIT="1"; shift 2 ;;
         --account-name)   ACCOUNT_NAME="${2:-}"; shift 2 ;;
         --steamid64)      STEAMID64="${2:-}"; shift 2 ;;
@@ -325,6 +371,36 @@ prescan_custom_override() {
             ;;
         DUO_DXVK_SHADOW_SCALE)
             DXVK_SHADOW_SCALE_EXPLICIT="1"
+            ;;
+        DUO_DXVK_MAX_VRAM_MB)
+            DXVK_MAX_VRAM_OPT="$v"
+            DXVK_MAX_VRAM_EXPLICIT="1"
+            ;;
+        DUO_DXVK_DRS_TARGET_FPS)
+            DRS_TARGET_FPS_EXPLICIT="1"
+            if [ -n "$v" ] && [ "$v" != "0" ]; then
+                DRS_ENABLE="1"
+            else
+                DRS_ENABLE="0"
+            fi
+            ;;
+        DUO_DXVK_DRS_MIN_SCALE)
+            DRS_MIN_SCALE_EXPLICIT="1"
+            ;;
+        DUO_DXVK_DRS_MAX_SCALE)
+            DRS_MAX_SCALE_EXPLICIT="1"
+            ;;
+        DUOSTEAM_PROFILE_LOAD)
+            if [ "$v" = "1" ] && [ -z "$PROFILE_START_MS" ]; then
+                DUOSTEAM_PROFILE_LOAD="1"
+                PROFILE_START_MS="$(_profile_now_ms)"
+            fi
+            ;;
+        DUOSTEAM_WINE_V4L2_DEC)
+            DUOSTEAM_WINE_V4L2_DEC="$v"
+            ;;
+        GST_PLUGIN_FEATURE_RANK)
+            GST_PLUGIN_FEATURE_RANK_EXPLICIT="1"
             ;;
         PIPEWIRE_LATENCY|DUOSTEAM_PW_QUANTUM)
             PW_QUANTUM_EXPLICIT="1"
@@ -508,6 +584,16 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     LEDGER_DXVK_SHADOW_SCALE="${lline#DSHSC=}"
                 fi
                 ;;
+            DVRAM=*)
+                if [ "$DXVK_MAX_VRAM_EXPLICIT" = "0" ] && [ -n "${lline#DVRAM=}" ]; then
+                    LEDGER_DXVK_MAX_VRAM_MB="${lline#DVRAM=}"
+                fi
+                ;;
+            DRS=*)
+                if [ "$DRS_SET" = "0" ] && [ -n "${lline#DRS=}" ]; then
+                    LEDGER_DRS_MODE="${lline#DRS=}"
+                fi
+                ;;
             PWQ=*)
                 if [ "$PW_QUANTUM_EXPLICIT" = "0" ] && [ -n "${lline#PWQ=}" ]; then
                     LEDGER_PW_QUANTUM="${lline#PWQ=}"
@@ -662,6 +748,16 @@ try:
                 shs = str(g["dxvkShadowScale"]).strip()
                 if shs:
                     print("DSHSC=" + shs)
+            if "dxvkMaxVramMb" in g and isinstance(g["dxvkMaxVramMb"], int) and g["dxvkMaxVramMb"] >= 0:
+                print("DVRAM=" + str(g["dxvkMaxVramMb"]))
+            if "drsMode" in g and isinstance(g["drsMode"], str):
+                dm = g["drsMode"].strip().lower()
+                if dm in ("auto", "on", "1", "true"):
+                    print("DRS=1")
+                elif dm in ("off", "0", "false"):
+                    print("DRS=0")
+            elif "drs" in g and isinstance(g["drs"], bool):
+                print("DRS=" + ("1" if g["drs"] else "0"))
             if "pipewireQuantum" in g and isinstance(g["pipewireQuantum"], int) and 128 <= g["pipewireQuantum"] <= 2048:
                 print("PWQ=" + str(g["pipewireQuantum"]))
             if "dxvkDisableMsaa" in g and isinstance(g["dxvkDisableMsaa"], bool):
@@ -2759,9 +2855,10 @@ else
     if [ "$RUNTIME_KIND" = "wine-pe" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ]; then
         # Stage 1 Layer 2B winner: bounds glibc heap arenas (-20 MiB RSS, -59% page faults, -3 s boot).
         RENV["MALLOC_ARENA_MAX"]="${MALLOC_ARENA_MAX:-2}"
-        # SM6125 Frontier Hunt F4-S2B winner: 21.3 ms PipeWire quantum cuts audio wakeups 4x
-        # (+1.93 med / +4.66 1% low / -2.00 ms p99 on FF6 with 0 xruns; overridable via --env
-        # or per-game ledger pipewireQuantum, e.g. 480 = 10.0 ms Q6DSP period for rhythm games).
+        # SM6125 Unified Q6DSP Audio Alignment:
+        # Exact 2x480 = 960/48000 (20.0 ms) PipeWire quantum + 40 ms Pulse buffer eliminates
+        # non-integer 1024/480 Q6DSP beating and winepulse ringbuffer underruns while cutting
+        # audio wakeups 2x (overridable via --env or per-game ledger pipewireQuantum, e.g. 480).
         EFF_PW_QUANTUM="${DUOSTEAM_PW_QUANTUM:-$LEDGER_PW_QUANTUM}"
         if [ -n "$EFF_PW_QUANTUM" ] && [[ "$EFF_PW_QUANTUM" =~ ^[0-9]+$ ]]; then
             RENV["PIPEWIRE_LATENCY"]="${PIPEWIRE_LATENCY:-${EFF_PW_QUANTUM}/48000}"
@@ -2769,8 +2866,18 @@ else
             # to eliminate non-integer winepulse 180/480 beating and ringbuffer underrun crackles.
             RENV["PULSE_LATENCY_MSEC"]="${PULSE_LATENCY_MSEC:-$(( (EFF_PW_QUANTUM * 2000 + 47999) / 48000 ))}"
         else
-            RENV["PIPEWIRE_LATENCY"]="${PIPEWIRE_LATENCY:-1024/48000}"
+            RENV["PIPEWIRE_LATENCY"]="${PIPEWIRE_LATENCY:-960/48000}"
             RENV["PULSE_LATENCY_MSEC"]="${PULSE_LATENCY_MSEC:-40}"
+        fi
+        # Pillar 4 Wine 11.16 winegstreamer + GStreamer 1.24+ DMA_DRM guard:
+        # Qualcomm Venus v4l2*dec sits at rank 257 (primary+1) for native Linux apps (DuoFin/DuoTube/mpv),
+        # but GStreamer 1.24+ advertises video/x-raw(memory:DMABuf),format=DMA_DRM first on v4l2*dec src
+        # caps, causing Wine 11.16 winegstreamer caps negotiation to fail (not-negotiated / hr=0xC00D36BB)
+        # on H.264/HEVC/VP9/VP8 Media Foundation streams. Scoped strictly to Wine processes so native
+        # ARM64 avdec_* NEON decodes cleanly (189+ FPS 720p H.264, zero x86 emulation) while preserving
+        # Venus HW decode OS-wide. Opt-out: DUOSTEAM_WINE_V4L2_DEC=1 or explicit GST_PLUGIN_FEATURE_RANK.
+        if [ "${DUOSTEAM_WINE_V4L2_DEC:-0}" != "1" ] && [ "${GST_PLUGIN_FEATURE_RANK_EXPLICIT:-0}" = "0" ] && [ -z "${GST_PLUGIN_FEATURE_RANK:-}" ]; then
+            RENV["GST_PLUGIN_FEATURE_RANK"]="v4l2h264dec:NONE,v4l2h265dec:NONE,v4l2vp9dec:NONE,v4l2vp8dec:NONE,v4l2mpeg4dec:NONE,v4l2mpeg2dec:NONE"
         fi
     fi
     RENV["TU_DEBUG"]="$TU_DEBUG_OPT"
@@ -2830,7 +2937,13 @@ else
     # - When uncapped (FPS_CAP=0), pair MESA_VK_WSI_PRESENT_MODE=immediate with dxgi.syncInterval=0 +
     #   dxgi.tearFree=False so Unity/D3D11 Present(1) VSync cannot half-rate-cliff or spike frame pacing.
     # Full DXVK_CONFIG (>260 chars safely parsed via patches/dxvk/0001-util-env-dynamic-buffer-fix-260-char-truncation.patch)
+    # SM6125 Unified UMA memory ceiling: default 1024 MiB device + 1024 MiB shared (overridable via
+    # DUO_DXVK_MAX_VRAM_MB env/--env or ledger dxvkMaxVramMb; 0 disables the ceiling).
+    EFF_DXVK_MAX_VRAM="${DXVK_MAX_VRAM_OPT:-${LEDGER_DXVK_MAX_VRAM_MB:-1024}}"
     RENV["DXVK_CONFIG"]="dxvk.enableGraphicsPipelineLibrary = False; d3d11.cachedDynamicResources = a; dxvk.numCompilerThreads = 3; dxvk.enableDescriptorBuffer = False; dxvk.maxChunkSize = 32; d3d9.maxFrameLatency = 1"
+    if [[ "$EFF_DXVK_MAX_VRAM" =~ ^[0-9]+$ ]] && [ "$EFF_DXVK_MAX_VRAM" -gt 0 ]; then
+        RENV["DXVK_CONFIG"]="${RENV[DXVK_CONFIG]}; dxgi.maxDeviceMemory = ${EFF_DXVK_MAX_VRAM}; dxgi.maxSharedMemory = ${EFF_DXVK_MAX_VRAM}"
+    fi
     EFF_RELAXED_BARRIERS="${DUOSTEAM_DXVK_RELAXED_BARRIERS:-}"
     if [ -z "$EFF_RELAXED_BARRIERS" ] && [ -n "$LEDGER_DXVK_RELAXED_BARRIERS" ]; then
         EFF_RELAXED_BARRIERS="$LEDGER_DXVK_RELAXED_BARRIERS"
@@ -3135,6 +3248,37 @@ elif { [ "$EFF_FPS_CAP" = "0" ] || [ -z "$EFF_FPS_CAP" ]; } && [ -n "$LEDGER_DXV
     # Vulkan layer (eliminating dxvk-frame's ~28% Core-7 busy-spin; falls back to DXVK_FRAME_RATE
     # automatically if MangoHud's implicit Vulkan layer is absent or --env DXVK_FRAME_RATE is passed).
     EFF_FPS_CAP="$LEDGER_DXVK_FRAME_RATE"
+fi
+
+# Pillar 2/3 Adaptive DRS (DXVK 2.7.1 patch 0008) env plumbing:
+# Resolves --drs 1 / ledger drsMode / explicit DUO_DXVK_DRS_* cleanly after EFF_FPS_CAP is known
+# (explicit --env overrides applied below always win).
+if [ "$DRS_SET" = "0" ] && [ -n "$LEDGER_DRS_MODE" ]; then
+    DRS_ENABLE="$LEDGER_DRS_MODE"
+fi
+if { [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ]; } && \
+   { [ "$RUNTIME_KIND" = "wine-pe" ] || [ "$RUNTIME_KIND" = "3dmark-ipc" ]; }; then
+    if [ "$DRS_ENABLE" = "1" ]; then
+        if [ "$DRS_TARGET_FPS_EXPLICIT" = "1" ] && [ -n "${DUO_DXVK_DRS_TARGET_FPS:-}" ]; then
+            RENV["DUO_DXVK_DRS_TARGET_FPS"]="$DUO_DXVK_DRS_TARGET_FPS"
+        else
+            if [ "$EFF_FPS_CAP" = "40" ]; then
+                RENV["DUO_DXVK_DRS_TARGET_FPS"]="40"
+            elif [ "$EFF_FPS_CAP" = "30" ]; then
+                RENV["DUO_DXVK_DRS_TARGET_FPS"]="30"
+            else
+                RENV["DUO_DXVK_DRS_TARGET_FPS"]="60"
+            fi
+        fi
+        RENV["DUO_DXVK_DRS_MIN_SCALE"]="${DUO_DXVK_DRS_MIN_SCALE:-0.50}"
+        RENV["DUO_DXVK_DRS_MAX_SCALE"]="${DUO_DXVK_DRS_MAX_SCALE:-1.00}"
+        if [ -n "${DUO_DXVK_DRS_HYSTERESIS:-}" ]; then
+            RENV["DUO_DXVK_DRS_HYSTERESIS"]="$DUO_DXVK_DRS_HYSTERESIS"
+        fi
+        if [ -n "${DUO_DXVK_DRS_LOG:-}" ]; then
+            RENV["DUO_DXVK_DRS_LOG"]="$DUO_DXVK_DRS_LOG"
+        fi
+    fi
 fi
 if [ "$EFF_FPS_CAP" = "40" ]; then
     EFF_FPS_METHOD="${DUOSTEAM_FPS_LIMIT_METHOD:-${LEDGER_FPS_LIMIT_METHOD:-early}}"
@@ -3647,14 +3791,14 @@ emit_dry_run_json() {
     python3 - "$VERSION" "$PREFIX" "$BOX64_CACHE" "$FEX_CACHE" "$DXVK_CACHE" "$MESA_CACHE" \
         "$CPU_MODE" "$GPU_MODE" "$RES_MODE" "$WINDOW_MODE" "$FPS_CAP" "$STEAM_MODE" "$A73_PIN" \
         "$BIN_KIND" "$RUNTIME_KIND" "$STATE_FILE" "$WORKDIR" "$APPID" "$GAME_KEY" "$EXE" "$STEAMLESS_ENABLE" \
-        "$GAMEMODE_OWNER" "$WAYLAND_MODE" "$RENDER_SCALE" "$NTSYNC_READY" "$DETECTED_DRM" "$fr_csv" -- "${CMD[@]}" <<'PY'
+        "$GAMEMODE_OWNER" "$WAYLAND_MODE" "$RENDER_SCALE" "$NTSYNC_READY" "$DETECTED_DRM" "$fr_csv" "$DRS_ENABLE" -- "${CMD[@]}" <<'PY'
 import json, os, sys
 args = sys.argv[1:]
 sep = args.index("--")
 meta = args[:sep]
 cmd = args[sep+1:]
 (ver, prefix, box64_c, fex_c, dxvk_c, mesa_c, cpu, gpu, res, wmode, fps, steam, a73,
- bkind, rkind, sfile, wdir, appid, gkey, exe, steamless, gm_owner, wayland, rscale, ntsync, drm, fr_csv) = meta
+ bkind, rkind, sfile, wdir, appid, gkey, exe, steamless, gm_owner, wayland, rscale, ntsync, drm, fr_csv, drs) = meta
 env_keys = json.loads(os.environ.get("_DUOSTEAM_RENV_JSON", "{}"))
 out = {
     "version": ver,
@@ -3672,6 +3816,7 @@ out = {
     "renderScale": rscale if rscale else None,
     "ntsyncReady": ntsync == "1",
     "fps": int(fps) if fps.isdigit() else 0,
+    "drs": drs == "1",
     "steamMode": steam,
     "detectedDrm": drm,
     "steamless": steamless == "1",
@@ -4284,8 +4429,14 @@ PY
 }
 trap cleanup EXIT INT TERM
 
+if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
+    PROFILE_PREFIX_START_MS="$(_profile_now_ms)"
+fi
 provision_prefix
 manage_steam_shim
+if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
+    PROFILE_PREFIX_DONE_MS="$(_profile_now_ms)"
+fi
 
 # ToS-clean persistent official Steam.exe S2+S3-B+S3-C staging & daemon startup
 ORIG_WORKDIR="$WORKDIR"
@@ -4334,9 +4485,15 @@ PY
             REAL_ENSURE_ARGS+=(--render-scale "$RENDER_SCALE")
         fi
     fi
+    if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
+        PROFILE_STEAM_START_MS="$(_profile_now_ms)"
+    fi
     if ! /usr/local/libexec/duosteam-real-ctl ensure-running "${REAL_ENSURE_ARGS[@]}"; then
         echo "ERROR: Official Steam.exe runtime failed to authenticate in $PREFIX" >&2
         exit 1
+    fi
+    if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
+        PROFILE_STEAM_DONE_MS="$(_profile_now_ms)"
     fi
 fi
 
@@ -4670,6 +4827,49 @@ elif [ "$RUNTIME_KIND" = "native-arm64-openmw" ] && [ -d "$ARM64_OPENMW_DIR" ]; 
     cd "$ARM64_OPENMW_DIR"
 elif [ -d "$WORKDIR" ]; then
     cd "$WORKDIR"
+fi
+if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
+    PROFILE_EXEC_MS="$(_profile_now_ms)"
+    LOAD_PROFILE_FILE="${DUOSTEAM_LOAD_PROFILE_FILE:-${RUNTIME_DIR}/duosteam-load-profile.json}"
+    mkdir -p "$(dirname "$LOAD_PROFILE_FILE")" 2>/dev/null || true
+    python3 - "$LOAD_PROFILE_FILE" "$APPID" "$GAME_KEY" "$RUNTIME_KIND" "$GPU_MODE" "$STEAM_MODE" "$DRS_ENABLE" \
+        "${PROFILE_START_MS:-0}" "${PROFILE_PREFIX_START_MS:-0}" "${PROFILE_PREFIX_DONE_MS:-0}" \
+        "${PROFILE_STEAM_START_MS:-0}" "${PROFILE_STEAM_DONE_MS:-0}" "${PROFILE_EXEC_MS:-0}" <<'PY' 2>/dev/null || true
+import json, os, sys
+(out_path, appid, gkey, rkind, gpu, smode, drs,
+ t_start, t_pfx_s, t_pfx_e, t_stm_s, t_stm_e, t_exec) = sys.argv[1:]
+def to_int(s):
+    return int(s) if s.isdigit() else 0
+ts = to_int(t_start)
+ps, pe = to_int(t_pfx_s), to_int(t_pfx_e)
+ss, se = to_int(t_stm_s), to_int(t_stm_e)
+ex = to_int(t_exec)
+data = {
+    "appid": int(appid) if appid.isdigit() else 0,
+    "gameKey": gkey,
+    "runtime": rkind,
+    "gpu": gpu,
+    "steamMode": smode,
+    "drs": drs == "1",
+    "timestampsMs": {
+        "start": ts,
+        "prefixStart": ps,
+        "prefixDone": pe,
+        "steamReadyStart": ss if ss > 0 else None,
+        "steamReadyDone": se if se > 0 else None,
+        "exec": ex,
+    },
+    "durationsMs": {
+        "prefix": max(0, pe - ps) if ps > 0 and pe >= ps else 0,
+        "steamReady": max(0, se - ss) if ss > 0 and se >= ss else 0,
+        "totalToExec": max(0, ex - ts) if ts > 0 and ex >= ts else 0,
+    },
+}
+tmp = out_path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2, sort_keys=True)
+os.replace(tmp, out_path)
+PY
 fi
 if command -v setsid >/dev/null 2>&1; then
     setsid "${CMD[@]}" &

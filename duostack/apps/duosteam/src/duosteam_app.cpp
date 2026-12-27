@@ -2075,6 +2075,7 @@ SteamDeckWindow::SteamDeckWindow(SteamLibrary *lib,
                 return;
             if (m_tabBuilt[TabLibrary])
                 refreshLibraryList();
+            triggerRealSteamWarmPoolIfNeeded();
             if (m_stage && (discovered > 0 || updated > 0)) {
                 m_stage->showToast(QStringLiteral("Scan complete: %1 new, %2 updated").arg(discovered).arg(updated), 2200);
             }
@@ -2778,6 +2779,7 @@ void SteamDeckWindow::syncAuthGateState(bool triggerPostLoginSync) {
         m_lib->startFeasibilityScreening();
     if (signedIn && triggerPostLoginSync && m_authDepot && m_lib && m_lib->totalCount() == 0)
         m_authDepot->syncOwnedLibrary();
+    triggerRealSteamWarmPoolIfNeeded();
 }
 
 void SteamDeckWindow::startQrSignInFlow() {
@@ -3194,11 +3196,11 @@ QWidget *SteamDeckWindow::createTuningPane() {
         grid->addLayout(cpuBox, 0, 0);
     }
 
-    m_gpuCombo = addComboField(0, 1, QStringLiteral("GRAPHICS"),
-                               {graphicsBackendLabel(GraphicsBackend::DxvkSarek),
-                                graphicsBackendLabel(GraphicsBackend::DxvkMainline),
-                                graphicsBackendLabel(GraphicsBackend::WineD3dGl),
-                                graphicsBackendLabel(GraphicsBackend::Native)});
+    m_gpuCombo = addComboField(0, 1, QStringLiteral("GRAPHICS"), {});
+    m_gpuCombo->addItem(graphicsBackendLabel(GraphicsBackend::DxvkMainline), static_cast<int>(GraphicsBackend::DxvkMainline));
+    m_gpuCombo->addItem(graphicsBackendLabel(GraphicsBackend::WineD3dGl), static_cast<int>(GraphicsBackend::WineD3dGl));
+    m_gpuCombo->addItem(graphicsBackendLabel(GraphicsBackend::Native), static_cast<int>(GraphicsBackend::Native));
+    m_gpuCombo->addItem(graphicsBackendLabel(GraphicsBackend::DxvkSarek), static_cast<int>(GraphicsBackend::DxvkSarek));
     m_resCombo = addComboField(1, 0, QStringLiteral("RESOLUTION"),
                                {resolutionLabel(ResolutionPreset::Res540p),
                                 resolutionLabel(ResolutionPreset::Res576p),
@@ -3247,15 +3249,18 @@ QWidget *SteamDeckWindow::createTuningPane() {
     m_shaderCacheCheck = new DuoToggleCheckBox(QStringLiteral("Shader Cache"), toggleCard);
     m_mangohudCheck = new DuoToggleCheckBox(QStringLiteral("FPS Overlay"), toggleCard);
     m_steamlessCheck = new DuoToggleCheckBox(QStringLiteral("DRM Compatibility"), toggleCard);
+    m_drsCheck = new DuoToggleCheckBox(QStringLiteral("Adaptive DRS (Match FPS Target)"), toggleCard);
     m_a73PinCheck->setChecked(true);
     m_shaderCacheCheck->setChecked(true);
     m_mangohudCheck->setChecked(true);
     m_steamlessCheck->setChecked(true);
+    m_drsCheck->setChecked(false);
 
     tGrid->addWidget(m_a73PinCheck, 0, 0);
     tGrid->addWidget(m_shaderCacheCheck, 0, 1);
     tGrid->addWidget(m_mangohudCheck, 1, 0);
     tGrid->addWidget(m_steamlessCheck, 1, 1);
+    tGrid->addWidget(m_drsCheck, 2, 0, 1, 2);
     scLay->addWidget(toggleCard);
 
     // Honest Hardware Compatibility Test Card (auto-filled from last MangoHud session!)
@@ -3448,6 +3453,26 @@ QWidget *SteamDeckWindow::createTuningPane() {
         if (const SteamGameEntry *g = m_lib->findById(m_selectedGameId)) {
             if (g->binaryProfile.valid)
                 PeInspector::applyRecommendations(def, g->binaryProfile);
+            const HardwareTestRecord &rec = g->hardwareTest;
+            if (rec.source == QLatin1String("bundled")) {
+                if (!rec.ledgerBackend.isEmpty())
+                    def.graphicsBackend = parseGraphicsBackend(rec.ledgerBackend);
+                if (!rec.ledgerCpu.isEmpty())
+                    def.cpuBackend = parseCpuBackend(rec.ledgerCpu);
+                if (!rec.ledgerSteamMode.isEmpty())
+                    def.steamMode = parseSteamMode(rec.ledgerSteamMode);
+                if (!rec.ledgerRes.isEmpty()) {
+                    const QString lowRes = rec.ledgerRes.trimmed().toLower();
+                    if (lowRes.contains(QLatin1String("540")) || lowRes.contains(QLatin1String("576")) ||
+                        lowRes.contains(QLatin1String("675")) || lowRes.contains(QLatin1String("720"))) {
+                        def.resolution = parseResolutionPreset(lowRes);
+                    }
+                }
+                if (rec.ledgerFpsCap >= 0)
+                    def.fpsCap = parseFpsCap(rec.ledgerFpsCap);
+                if (!rec.ledgerDrsMode.isEmpty())
+                    def.drsMode = parseDrsMode(rec.ledgerDrsMode);
+            }
         }
         m_lib->updateLaunchConfig(m_selectedGameId, def);
         refreshTuningFields();
@@ -4576,7 +4601,8 @@ void SteamDeckWindow::refreshTuningFields() {
         m_cpuCombo->setCurrentIndex(static_cast<int>(cfg.cpuBackend));
     }
 
-    m_gpuCombo->setCurrentIndex(static_cast<int>(cfg.graphicsBackend));
+    const int gpuIdx = m_gpuCombo->findData(static_cast<int>(cfg.graphicsBackend));
+    m_gpuCombo->setCurrentIndex(gpuIdx >= 0 ? gpuIdx : 0);
     m_resCombo->setCurrentIndex(static_cast<int>(cfg.resolution));
     if (m_windowModeCombo)
         m_windowModeCombo->setCurrentIndex(static_cast<int>(cfg.windowMode));
@@ -4594,10 +4620,13 @@ void SteamDeckWindow::refreshTuningFields() {
         const QSignalBlocker b2(m_shaderCacheCheck);
         const QSignalBlocker b3(m_mangohudCheck);
         const QSignalBlocker b4(m_steamlessCheck);
+        const QSignalBlocker b5(m_drsCheck);
         m_a73PinCheck->setChecked(cfg.pinA73BigCores);
         m_shaderCacheCheck->setChecked(cfg.shaderDynarecCache);
         m_mangohudCheck->setChecked(cfg.mangohudEnabled);
         m_steamlessCheck->setChecked(cfg.autoUnpackSteamless);
+        if (m_drsCheck)
+            m_drsCheck->setChecked(cfg.drsMode == DrsMode::Auto);
     }
 
     // Populate Alternate .exe selector
@@ -4913,7 +4942,10 @@ void SteamDeckWindow::saveCurrentTuningFromUi(bool launchAfter) {
         cfg.cpuBackend = static_cast<CpuBackend>(std::max(0, m_cpuCombo->currentIndex()));
     else
         cfg.cpuBackend = CpuBackend::FexEmu;
-    cfg.graphicsBackend = static_cast<GraphicsBackend>(std::max(0, m_gpuCombo->currentIndex()));
+    const QVariant gpuData = m_gpuCombo->currentData();
+    cfg.graphicsBackend = gpuData.isValid()
+                              ? static_cast<GraphicsBackend>(gpuData.toInt())
+                              : GraphicsBackend::DxvkMainline;
     cfg.resolution = static_cast<ResolutionPreset>(std::max(0, m_resCombo->currentIndex()));
     if (m_windowModeCombo)
         cfg.windowMode = static_cast<WindowMode>(std::max(0, m_windowModeCombo->currentIndex()));
@@ -4927,6 +4959,8 @@ void SteamDeckWindow::saveCurrentTuningFromUi(bool launchAfter) {
     cfg.shaderDynarecCache = m_shaderCacheCheck->isChecked();
     cfg.mangohudEnabled = m_mangohudCheck->isChecked();
     cfg.autoUnpackSteamless = m_steamlessCheck->isChecked();
+    if (m_drsCheck)
+        cfg.drsMode = m_drsCheck->isChecked() ? DrsMode::Auto : DrsMode::Off;
 
     if (!m_selectedGameId.isEmpty()) {
         m_lib->updateLaunchConfig(m_selectedGameId, cfg);
@@ -5332,6 +5366,7 @@ QStringList SteamDeckWindow::buildRunnerArguments(const SteamGameEntry &game,
          << QStringLiteral("--res") << resolutionKey(game.launchCfg.resolution)
          << QStringLiteral("--window-mode") << windowModeKey(game.launchCfg.windowMode)
          << QStringLiteral("--fps") << QString::number(fpsCapValue(game.launchCfg.fpsCap))
+         << QStringLiteral("--drs") << (game.launchCfg.drsMode == DrsMode::Auto ? QStringLiteral("1") : QStringLiteral("0"))
          << QStringLiteral("--steam-mode") << sMode
          << QStringLiteral("--a73-pin") << (game.launchCfg.pinA73BigCores ? QStringLiteral("1") : QStringLiteral("0"))
          << QStringLiteral("--cache") << (game.launchCfg.shaderDynarecCache ? QStringLiteral("1") : QStringLiteral("0"))
@@ -5406,6 +5441,50 @@ void SteamDeckWindow::prewarmPrefixIfEnabled(const SteamGameEntry &game) {
         return;
     const QString pfx = resolvePrefixDirForGame(game, cfg);
     QProcess::startDetached(cfg.runnerScriptPath, {QStringLiteral("--prewarm-only"), QStringLiteral("--prefix"), pfx});
+}
+
+void SteamDeckWindow::triggerRealSteamWarmPoolIfNeeded() {
+    if (m_realSteamWarmTriggered || m_destroying || !m_lib)
+        return;
+    if (qEnvironmentVariableIntValue("DUOSTEAM_DISABLE_REAL_BRIDGE") == 1)
+        return;
+    const DuoSteamConfig cfg = m_lib->config();
+    if (!cfg.prewarmWineserver)
+        return;
+    if (!QFileInfo::exists(SteamAuthDepotManager::sessionVaultPath()))
+        return;
+    const QString ctlPath = QStringLiteral("/usr/local/libexec/duosteam-real-ctl");
+    if (!QFileInfo::exists(ctlPath))
+        return;
+
+    bool hasRealSteamInstalled = false;
+    const QVector<SteamGameEntry> installed = m_lib->queryGames(QStringLiteral("installed"));
+    for (const SteamGameEntry &g : installed) {
+        if (!g.installed)
+            continue;
+        if (g.launchCfg.steamMode == SteamMode::RealSteam ||
+            (g.binaryProfile.valid && g.binaryProfile.requiresRealSteam()) ||
+            (g.hardwareTest.source == QLatin1String("bundled") &&
+             parseSteamMode(g.hardwareTest.ledgerSteamMode) == SteamMode::RealSteam)) {
+            hasRealSteamInstalled = true;
+            break;
+        }
+    }
+    if (!hasRealSteamInstalled)
+        return;
+
+    m_realSteamWarmTriggered = true;
+    QPointer<SteamDeckWindow> self(this);
+    QTimer::singleShot(800, this, [self, ctlPath]() {
+        if (!self || self->m_destroying)
+            return;
+        QProcess::startDetached(ctlPath, {
+            QStringLiteral("ensure-running"),
+            QStringLiteral("--wayland"),
+            QStringLiteral("--zero-cef"),
+            QStringLiteral("--idle-warm"),
+        });
+    });
 }
 
 void SteamDeckWindow::launchGame(const SteamGameEntry &game) {

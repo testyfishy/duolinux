@@ -203,6 +203,158 @@ QString sanitizeFileId(const QString &id) {
     return out.isEmpty() ? QStringLiteral("item") : out;
 }
 
+void applyLedgerDefaultsToLaunchConfig(GameLaunchConfig &cfg, const HardwareTestRecord &rec) {
+    if (rec.source != QLatin1String("bundled"))
+        return;
+    if (!rec.ledgerBackend.isEmpty())
+        cfg.graphicsBackend = parseGraphicsBackend(rec.ledgerBackend);
+    if (!rec.ledgerCpu.isEmpty())
+        cfg.cpuBackend = parseCpuBackend(rec.ledgerCpu);
+    if (!rec.ledgerSteamMode.isEmpty())
+        cfg.steamMode = parseSteamMode(rec.ledgerSteamMode);
+    if (!rec.ledgerRes.isEmpty()) {
+        const QString lowRes = rec.ledgerRes.trimmed().toLower();
+        if (lowRes.contains(QLatin1String("540")) || lowRes.contains(QLatin1String("576")) ||
+            lowRes.contains(QLatin1String("675")) || lowRes.contains(QLatin1String("720"))) {
+            cfg.resolution = parseResolutionPreset(lowRes);
+        }
+    }
+    if (rec.ledgerFpsCap >= 0)
+        cfg.fpsCap = parseFpsCap(rec.ledgerFpsCap);
+    if (!rec.ledgerDrsMode.isEmpty())
+        cfg.drsMode = parseDrsMode(rec.ledgerDrsMode);
+}
+
+// One-time idempotent SM6125 v2 migration: promotes legacy "dxvk-sarek" defaults to "dxvk"
+// (DXVK 2.7.1) in config/global and steam_games.launch_cfg_json, tracked via PRAGMA user_version=2
+// and steam_kv('meta/sm6125_v2_defaults_migrated') so later manual user overrides are always respected.
+void migrateSm6125DefaultsOnceLocked(const Sqlite3Api *api, sqlite3 *db) {
+    if (!api || !db)
+        return;
+
+    int userVersion = 0;
+    {
+        sqlite3_stmt *raw = nullptr;
+        if (api->prepare_v2(db, "PRAGMA user_version;", -1, &raw, nullptr) == kSqliteOk) {
+            StmtGuard st(api, raw);
+            if (api->step(st.get()) == kSqliteRow)
+                userVersion = api->column_int(st.get(), 0);
+        }
+    }
+    if (userVersion >= 2)
+        return;
+
+    bool alreadyMarked = false;
+    {
+        sqlite3_stmt *raw = nullptr;
+        if (api->prepare_v2(db, "SELECT value FROM steam_kv WHERE key = 'meta/sm6125_v2_defaults_migrated' LIMIT 1;", -1, &raw, nullptr) == kSqliteOk) {
+            StmtGuard st(api, raw);
+            if (api->step(st.get()) == kSqliteRow && colText(api, st.get(), 0) == QLatin1String("1"))
+                alreadyMarked = true;
+        }
+    }
+    if (alreadyMarked) {
+        execSql(api, db, "PRAGMA user_version = 2;");
+        return;
+    }
+
+    const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+    if (!execSql(api, db, "BEGIN IMMEDIATE;"))
+        return;
+
+    // 1. Migrate config/global -> globalDefaultLaunch.graphicsBackend
+    {
+        QString globalJson;
+        {
+            sqlite3_stmt *raw = nullptr;
+            if (api->prepare_v2(db, "SELECT value FROM steam_kv WHERE key = 'config/global' LIMIT 1;", -1, &raw, nullptr) == kSqliteOk) {
+                StmtGuard st(api, raw);
+                if (api->step(st.get()) == kSqliteRow)
+                    globalJson = colText(api, st.get(), 0);
+            }
+        }
+        if (!globalJson.isEmpty()) {
+            const QJsonDocument doc = QJsonDocument::fromJson(globalJson.toUtf8());
+            if (doc.isObject()) {
+                QJsonObject rootObj = doc.object();
+                if (rootObj.value(QStringLiteral("globalDefaultLaunch")).isObject()) {
+                    QJsonObject defObj = rootObj.value(QStringLiteral("globalDefaultLaunch")).toObject();
+                    const QString curGpu = defObj.value(QStringLiteral("graphicsBackend")).toString().trimmed().toLower();
+                    if (curGpu.isEmpty() || curGpu == QLatin1String("dxvk-sarek")) {
+                        defObj.insert(QStringLiteral("graphicsBackend"), QStringLiteral("dxvk"));
+                        rootObj.insert(QStringLiteral("globalDefaultLaunch"), defObj);
+                        const QString updatedJson = QString::fromUtf8(QJsonDocument(rootObj).toJson(QJsonDocument::Compact));
+                        sqlite3_stmt *updRaw = nullptr;
+                        if (api->prepare_v2(db, "UPDATE steam_kv SET value = ?1, updated_at = ?2 WHERE key = 'config/global';", -1, &updRaw, nullptr) == kSqliteOk) {
+                            StmtGuard upd(api, updRaw);
+                            bindText(api, upd.get(), 1, updatedJson);
+                            api->bind_int64(upd.get(), 2, nowSec);
+                            api->step(upd.get());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Migrate steam_games.launch_cfg_json rows with legacy "dxvk-sarek" -> "dxvk"
+    {
+        QVector<QPair<QString, QString>> updates;
+        {
+            sqlite3_stmt *raw = nullptr;
+            if (api->prepare_v2(db, "SELECT id, launch_cfg_json FROM steam_games;", -1, &raw, nullptr) == kSqliteOk) {
+                StmtGuard st(api, raw);
+                while (api->step(st.get()) == kSqliteRow) {
+                    const QString id = colText(api, st.get(), 0);
+                    const QString cfgJson = colText(api, st.get(), 1);
+                    if (id.isEmpty() || cfgJson.isEmpty())
+                        continue;
+                    const QJsonDocument doc = QJsonDocument::fromJson(cfgJson.toUtf8());
+                    if (!doc.isObject())
+                        continue;
+                    QJsonObject obj = doc.object();
+                    if (!obj.contains(QStringLiteral("graphicsBackend")))
+                        continue;
+                    const QString curGpu = obj.value(QStringLiteral("graphicsBackend")).toString().trimmed().toLower();
+                    if (curGpu.isEmpty() || curGpu == QLatin1String("dxvk-sarek")) {
+                        obj.insert(QStringLiteral("graphicsBackend"), QStringLiteral("dxvk"));
+                        updates.append({id, QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact))});
+                    }
+                }
+            }
+        }
+        if (!updates.isEmpty()) {
+            sqlite3_stmt *updRaw = nullptr;
+            if (api->prepare_v2(db, "UPDATE steam_games SET launch_cfg_json = ?1, updated_at = ?2 WHERE id = ?3;", -1, &updRaw, nullptr) == kSqliteOk) {
+                StmtGuard upd(api, updRaw);
+                for (const auto &u : updates) {
+                    api->reset(upd.get());
+                    api->clear_bindings(upd.get());
+                    bindText(api, upd.get(), 1, u.second);
+                    api->bind_int64(upd.get(), 2, nowSec);
+                    bindText(api, upd.get(), 3, u.first);
+                    api->step(upd.get());
+                }
+            }
+        }
+    }
+
+    // 3. Record completion marker + bump PRAGMA user_version
+    {
+        sqlite3_stmt *markRaw = nullptr;
+        if (api->prepare_v2(db,
+                            "INSERT INTO steam_kv(key, value, updated_at) VALUES('meta/sm6125_v2_defaults_migrated', '1', ?1) "
+                            "ON CONFLICT(key) DO UPDATE SET value='1', updated_at=excluded.updated_at;",
+                            -1, &markRaw, nullptr) == kSqliteOk) {
+            StmtGuard mark(api, markRaw);
+            api->bind_int64(mark.get(), 1, nowSec);
+            api->step(mark.get());
+        }
+    }
+    execSql(api, db, "COMMIT;");
+    execSql(api, db, "PRAGMA user_version = 2;");
+}
+
 SteamGameEntry readGameRow(const Sqlite3Api *api, sqlite3_stmt *st) {
     SteamGameEntry g;
     g.id = colText(api, st, 0);
@@ -704,6 +856,10 @@ bool SteamLibrary::openDatabase() {
 
     enforceSecureDbPermissions();
     migrateLegacyDuoKvIfNeeded();
+    {
+        std::lock_guard<std::mutex> lock(m_dbMutex);
+        migrateSm6125DefaultsOnceLocked(api, static_cast<sqlite3 *>(m_sqlite));
+    }
     loadAllFromDatabase();
     // Auto-load optional bundled hardware-tested compatibility ledger if deployed on device
     if (QFileInfo::exists(defaultBundledLedgerPath()))
@@ -1413,6 +1569,7 @@ int SteamLibrary::syncGamesDelta(const QVector<SteamGameEntry> &games) {
                     merged.heroArtPath = existing->heroArtPath;
             } else {
                 merged.launchCfg = m_cfg.globalDefaultLaunch;
+                applyLedgerDefaultsToLaunchConfig(merged.launchCfg, hardwareTestRecord(merged.id, merged.appId));
             }
             if (merged.appId > 0) {
                 if (merged.boxArtUrl.isEmpty())
@@ -1583,6 +1740,8 @@ bool SteamLibrary::markGameInstalled(quint32 appId,
         else
             it->launchCfg.detectedArch = it->binaryProfile.arch;
     }
+    if (created)
+        applyLedgerDefaultsToLaunchConfig(it->launchCfg, hardwareTestRecord(it->id, it->appId));
 
     it->installSizeBytes = (sizeBytes > 0) ? sizeBytes : computeDirectorySizeBytes(cleanInstallDir);
     applyHardwareTestToEntry(*it);

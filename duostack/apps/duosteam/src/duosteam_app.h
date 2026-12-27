@@ -431,6 +431,7 @@ private:
     void appendLogRing(const QByteArray &chunk);
     void persistLastLogFile(const QString &gameId) const;
     void prewarmPrefixIfEnabled(const SteamGameEntry &game);
+    void triggerRealSteamWarmPoolIfNeeded();
 
     SteamLibrary *m_lib = nullptr;
     SteamAuthDepotManager *m_authDepot = nullptr;
@@ -476,6 +477,7 @@ private:
     bool m_tabBuilt[6] = {false, false, false, false, false, false};
     QWidget *m_tabPlaceholders[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
     bool m_initialScanTriggered = false;
+    bool m_realSteamWarmTriggered = false;
 
     // Tab 0: Virtual Library
     QPushButton *m_filterAllBtn = nullptr;
@@ -523,6 +525,7 @@ private:
     DuoToggleCheckBox *m_shaderCacheCheck = nullptr;
     DuoToggleCheckBox *m_mangohudCheck = nullptr;
     DuoToggleCheckBox *m_steamlessCheck = nullptr;
+    DuoToggleCheckBox *m_drsCheck = nullptr;
     QComboBox *m_testStatusCombo = nullptr;
     QLabel *m_testMetricsLabel = nullptr;
     QLineEdit *m_testNotesEdit = nullptr;
