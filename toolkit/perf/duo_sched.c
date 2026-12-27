@@ -383,6 +383,24 @@ static void duo_sched_ctor(void) {
     init_sched();
 }
 
+/* Wave 13.1: Real-time game/Wine audio feeder threads must NEVER be throttled on contended A53 0-3
+ * alongside steam.exe, dxvk-shader* compilers, and background workqueues (which starved winepulse
+ * 10 ms deadlines and caused audible crackling in rhythm games). Give them low-latency priority
+ * (nice -10, uclamp 512..1024, 1 ns timerslack) on BIG A73 cores 6-7 (away from main@4 & dxvk-cs@5). */
+static int is_realtime_audio(const char *name) {
+    if (!name || !*name) return 0;
+    return sw(name, "threaded-ml") || sw(name, "wine_audio") ||
+           sw(name, "wine_pulse") || sw(name, "wine_alsa") ||
+           sw(name, "wine_mmdevapi") || sw(name, "wine_dsound") ||
+           sw(name, "FAudio") || sw(name, "XAudio") || sw(name, "FMOD") ||
+           sw(name, "CRI ") || sw(name, "AudioThread") ||
+           sw(name, "SDLAudio") || sw(name, "Cubeb") ||
+           sw(name, "OpenAL") || sw(name, "ALSoft") ||
+           sw(name, "Pulse") || sw(name, "pulse") ||
+           sw(name, "PipeWire") || sw(name, "pw-") ||
+           sw(name, "Audio") || sw(name, "ALSA");
+}
+
 static int is_a53_background(const char *name) {
     if (!name || !*name) return 0;
     /* Denylist: latency-critical threads NEVER go to A53 */
@@ -395,24 +413,20 @@ static int is_a53_background(const char *name) {
         sw(name, "dxvk-frame") || sw(name, "Job.Worker") || sw(name, "UnityGfx") ||
         sw(name, "UnityMain") || strcmp(name, "wineserver") == 0 ||
         sw(name, "Emuthread") || sw(name, "EmuThread") || sw(name, "VK submission") ||
-        sw(name, "LWJGL") || sw(name, "CrRendererMain") || sw(name, "CrGpuMain")) {
+        sw(name, "LWJGL") || sw(name, "CrRendererMain") || sw(name, "CrGpuMain") ||
+        is_realtime_audio(name)) {
         return 0;
     }
-    /* Universal async/background/audio/IO/shader allowlist */
-    if (sw(name, "threaded-ml") || sw(name, "Hotkey") || sw(name, "DVD") ||
-        sw(name, "Audio") || sw(name, "Cubeb") || sw(name, "Pulse") ||
-        sw(name, "SDLAudio") || sw(name, "PipeWire") || sw(name, "pw-") ||
-        sw(name, "CDVD") || sw(name, "QDBus") || sw(name, "ALSA") ||
+    /* Universal async/background/IO/shader allowlist */
+    if (sw(name, "Hotkey") || sw(name, "DVD") ||
+        sw(name, "CDVD") || sw(name, "QDBus") ||
         sw(name, "dxvk-cache") || sw(name, "shader") || sw(name, "disk_cache") ||
         sw(name, "gallium") || sw(name, "mesa") || sw(name, "zstd") ||
-        sw(name, "wine_audio") || sw(name, "wine_pulse") || sw(name, "wine_alsa") ||
-        sw(name, "ALSoft") || sw(name, "Sead") || strcmp(name, "HIDInput") == 0 ||
-        sw(name, "wine_xinput") || sw(name, "wine_dinput") || sw(name, "wine_mmdevapi") || sw(name, "wine_dsound") ||
-        sw(name, "FAudio") || sw(name, "CRI ") ||
-        sw(name, "SteamNetwork") || sw(name, "XAudio") || sw(name, "FMOD") ||
+        sw(name, "Sead") || strcmp(name, "HIDInput") == 0 ||
+        sw(name, "wine_xinput") || sw(name, "wine_dinput") ||
+        sw(name, "SteamNetwork") ||
         sw(name, "wine_threadpool") || sw(name, "wine_rpcrt4") || sw(name, "wine_sechost") ||
         sw(name, "AsyncReadManage") || sw(name, "Preload Manager") || sw(name, "UnityWebRequest") ||
-        sw(name, "OpenAL") || sw(name, "pulse") || sw(name, "AudioThread") ||
         sw(name, "Media") || sw(name, "NetworkService") || sw(name, "CacheThread") ||
         sw(name, "ThreadPoolBack") || sw(name, "inotify") || sw(name, "gdbus") ||
         sw(name, "gmain") || sw(name, "dconf") || sw(name, "Signal Dispatch") ||
@@ -425,7 +439,7 @@ static int is_a53_background(const char *name) {
         sw(name, "Wiimote ") || sw(name, "Savestate Work") || sw(name, "Memcard Slot") ||
         sw(name, "Play Time") ||
         (g_dolphin_aggr && (sw(name, "WaylandEvent") || sw(name, "Asset Loader") || sw(name, "resource-worker"))) ||
-        /* Wave 7 v3.0: PPSSPP v2.0.1 live-audited IO/audio/PipeWire threads */
+        /* Wave 7 v3.0: PPSSPP v2.0.1 live-audited IO threads */
         sw(name, "PoolW IO") || sw(name, "SDLPw") || sw(name, "module-rt") ||
         sw(name, "FlushMemInfo") || strcmp(name, "IO") == 0) {
         return 1;
@@ -483,6 +497,16 @@ static void isolate_existing_workers(pid_t main_tid, pid_t self_tid) {
                 apply_uclamp_force(tid, 0, 512);
                 continue;
             }
+            if (is_realtime_audio(tcomm)) {
+                cpu_set_t aset;
+                CPU_ZERO(&aset);
+                CPU_SET(6, &aset);
+                CPU_SET(7, &aset);
+                syscall(SYS_sched_setaffinity, tid, sizeof(aset), &aset);
+                apply_uclamp_force(tid, 512, 1024);
+                setpriority(PRIO_PROCESS, (id_t)tid, -10);
+                continue;
+            }
             if ((is_a53_background(tcomm) || is_unity_bg_worker(tcomm)) && g_a53_offload && g_a53_mask_valid) {
                 continue;
             }
@@ -524,6 +548,26 @@ static void classify_and_apply(pid_t tid, const char *name) {
                 apply_uclamp_force(tid, 0, (uint32_t)g_steam_uclamp_max);
             return;
         }
+    }
+
+    /* 0.5. Real-time low-latency audio feeder threads: keep off contended A53 0-3 (where steam.exe,
+     *      dxvk-shader*, and kworkers run) and off main@4/dxvk-cs@5 -> pin to BIG A73 6-7 with
+     *      nice -10, uclamp 512..1024, and 1 ns timerslack to prevent winepulse/WASAPI crackles! */
+    if (!g_is_steam_daemon && is_realtime_audio(name)) {
+        cpu_set_t aset;
+        CPU_ZERO(&aset);
+        CPU_SET(6, &aset);
+        CPU_SET(7, &aset);
+        if (syscall(SYS_sched_setaffinity, tid, sizeof(aset), &aset) == 0 && is_self) {
+            t_pinned_big = 1;
+            t_big_mask = aset;
+        }
+        apply_uclamp_force(tid, 512, 1024);
+        setpriority(PRIO_PROCESS, (id_t)(tid ? tid : syscall(SYS_gettid)), -10);
+        if (g_timerslack && is_self) {
+            syscall(SYS_prctl, PR_SET_TIMERSLACK, 1UL, 0UL, 0UL, 0UL);
+        }
+        return;
     }
 
     /* 1. Background / async A53 offload */

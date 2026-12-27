@@ -2747,7 +2747,9 @@ else
         EFF_PW_QUANTUM="${DUOSTEAM_PW_QUANTUM:-$LEDGER_PW_QUANTUM}"
         if [ -n "$EFF_PW_QUANTUM" ] && [[ "$EFF_PW_QUANTUM" =~ ^[0-9]+$ ]]; then
             RENV["PIPEWIRE_LATENCY"]="${PIPEWIRE_LATENCY:-${EFF_PW_QUANTUM}/48000}"
-            RENV["PULSE_LATENCY_MSEC"]="${PULSE_LATENCY_MSEC:-$(( (EFF_PW_QUANTUM * 1000) / 48000 + 5 ))}"
+            # Exact 2x integer multiple of PipeWire quantum (e.g. 480 -> 20 ms = 960 samples = 2x480)
+            # to eliminate non-integer winepulse 180/480 beating and ringbuffer underrun crackles.
+            RENV["PULSE_LATENCY_MSEC"]="${PULSE_LATENCY_MSEC:-$(( (EFF_PW_QUANTUM * 2000 + 47999) / 48000 ))}"
         else
             RENV["PIPEWIRE_LATENCY"]="${PIPEWIRE_LATENCY:-1024/48000}"
             RENV["PULSE_LATENCY_MSEC"]="${PULSE_LATENCY_MSEC:-40}"
