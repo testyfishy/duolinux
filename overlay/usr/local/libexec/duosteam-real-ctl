@@ -40,31 +40,47 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 from pathlib import Path
+from typing import Optional
 
 DEFAULT_PREFIX = os.path.expanduser("~/.local/share/duosteam/steam-real-prefix")
 DEFAULT_VAULT = os.path.expanduser("~/.config/duostack/duosteam/session.vault")
 DEFAULT_SEAL_EXE = "/usr/local/libexec/duosteam-dpapi-seal.exe"
+DEFAULT_CEF_STUB = "/usr/local/lib/duosteam/duosteam_cef_stub.exe"
+DEFAULT_CEF_GUARD_SO = "/usr/local/lib/duosteam/libduo_cef_guard.so"
 DUO_SCHED_SO = "/usr/local/lib/libduo_sched.so"
+
+CEF_MODES = ("ifeo", "nobrowser", "both", "off")
+DEFAULT_IDLE_WATCHDOG_TIMEOUT = 900
+
+STEAM_IFEO_SECTIONS = (
+    r"Software\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\steamwebhelper.exe",
+    r"Software\\Wow6432Node\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\steamwebhelper.exe",
+)
 
 STEAM_CONTAIN_TOKENS = (
     "steam.exe",
     "steamwebhelper",
+    "duosteam_cef_stub",
     "steamservice",
     "gameoverlayui",
     "steamerrorreporter",
     "wineserver",
 )
 
-STEAM_BOOT_ARGS = [
+STEAM_BOOT_ARGS_BASE = [
     "-silent",
     "-nochatui",
     "-nofriendsui",
     "-noverifyfiles",
     "-nobigpicture",
     "-disable-libusb",
+]
+
+STEAM_CEF_DISABLE_ARGS = [
     "-cef-disable-gpu",
     "-cef-disable-gpu-compositing",
     "-cef-disable-gpu-sandbox",
@@ -72,6 +88,42 @@ STEAM_BOOT_ARGS = [
     "-cef-disable-site-isolation",
     "-cef-disable-renderer-restart",
 ]
+
+STEAM_BOOT_ARGS = STEAM_BOOT_ARGS_BASE + STEAM_CEF_DISABLE_ARGS
+
+
+def resolve_cef_mode(zero_cef: bool = True, cef_mode_arg: str = "", env: dict = None) -> str:
+    """Resolve effective Zero-CEF mode: ifeo | nobrowser | both | off.
+
+    Escape hatch DUOSTEAM_ALLOW_STEAM_CEF=1 always forces 'off' and restores stock CEF.
+    """
+    src_env = os.environ if env is None else env
+    allow_cef = str(src_env.get("DUOSTEAM_ALLOW_STEAM_CEF", "")).strip().lower()
+    if allow_cef in ("1", "true", "yes", "on"):
+        return "off"
+    if not zero_cef:
+        return "off"
+    mode_cli = str(cef_mode_arg or "").strip().lower()
+    if mode_cli in CEF_MODES:
+        return mode_cli
+    mode_env = str(src_env.get("DUOSTEAM_STEAM_CEF_MODE", "")).strip().lower()
+    if mode_env in CEF_MODES:
+        return mode_env
+    return "both"
+
+
+def build_steam_boot_args(cef_mode: str, stub_available: bool = True) -> list:
+    """Return official Valve Steam.exe CLI flags for the selected CEF suppression mode.
+
+    Note: Because Valve Steam 1797911173 needs real steamwebhelper.exe briefly during Stage 1
+    CM login (before our Stage 2 Zero-CEF gate arms and reaps all Chromium procs), keep
+    STEAM_CEF_DISABLE_ARGS active during Stage 1 so Chromium never hits GPU/sandbox crashes.
+    """
+    mode = str(cef_mode or "both").strip().lower()
+    if mode in ("nobrowser", "both"):
+        return [*STEAM_BOOT_ARGS_BASE, "-no-browser", *STEAM_CEF_DISABLE_ARGS]
+    # mode in ("off", "ifeo")
+    return list(STEAM_BOOT_ARGS)
 
 
 def _aes256_gcm_decrypt(key: bytes, iv: bytes, tag: bytes, ct: bytes) -> bytes:
@@ -168,7 +220,15 @@ def wine_user_for(prefix: str) -> str:
     return preferred
 
 
-def clean_steam_env(prefix: str, contain: bool = False, wayland: bool = False, render_scale: str = "") -> dict:
+def clean_steam_env(
+    prefix: str,
+    contain: bool = False,
+    wayland: bool = False,
+    render_scale: str = "",
+    cef_mode: str = "off",
+    cef_stub: str = "",
+    cef_guard_so: str = "",
+) -> dict:
     env = os.environ.copy()
     env.pop("GLIBC_TUNABLES", None)
     # Strip any DXVK / game overrides that would break Steam CEF!
@@ -189,6 +249,8 @@ def clean_steam_env(prefix: str, contain: bool = False, wayland: bool = False, r
         "DUO_DXVK_UBWC_TYPELESS",
         "DUO_SCHED_MAIN_PIN",
         "DUO_SCHED_DXVK_PIN",
+        "DUOSTEAM_CEF_STUB_PATH",
+        "DUOSTEAM_CEF_GATE_FILE",
     ):
         env.pop(bad, None)
 
@@ -219,10 +281,29 @@ def clean_steam_env(prefix: str, contain: bool = False, wayland: bool = False, r
             if xauths:
                 env["XAUTHORITY"] = xauths[0]
 
+    preload_libs = []
+    allow_cef = str(env.get("DUOSTEAM_ALLOW_STEAM_CEF", "")).strip().lower() in ("1", "true", "yes", "on")
+    want_guard = (not allow_cef) and (str(cef_mode or "").strip().lower() in ("ifeo", "both"))
+    if want_guard and cef_guard_so and cef_stub and os.path.isfile(cef_guard_so) and os.path.isfile(cef_stub):
+        # CRITICAL ORDER: libduo_cef_guard.so MUST precede libduo_sched.so in LD_PRELOAD because
+        # libduo_sched.so intercepts open/openat via direct syscalls; guard delegates non-matching
+        # paths via RTLD_NEXT straight into libduo_sched.so!
+        # DUOSTEAM_CEF_GATE_FILE implements the 2-stage post-logon Zero-CEF cutover:
+        #   Stage 1 (gate absent): real steamwebhelper.exe completes CM logon (~16-20s).
+        #   Stage 2 (gate armed post-logon): real CEF is reaped & any respawn hits stub PE!
+        preload_libs.append(os.path.abspath(cef_guard_so))
+        env["DUOSTEAM_CEF_STUB_PATH"] = os.path.abspath(cef_stub)
+        env["DUOSTEAM_CEF_GATE_FILE"] = str(_cef_gate_path())
+
     if os.path.isfile(DUO_SCHED_SO):
-        env["LD_PRELOAD"] = DUO_SCHED_SO
+        preload_libs.append(DUO_SCHED_SO)
         env["DUO_SCHED_NO_NTSYNC"] = "1"
         env["DUO_SCHED_STEAM_CONTAIN"] = "1" if contain else "0"
+
+    if preload_libs:
+        env["LD_PRELOAD"] = ":".join(preload_libs)
+    else:
+        env.pop("LD_PRELOAD", None)
     return env
 
 
@@ -284,7 +365,11 @@ def _upsert_connect_cache_vdf(vdf_path: Path, root_key: str, entries: dict, acco
     vdf_path.write_text(content, encoding="utf-8")
 
 
-def cmd_bridge_auth(args: argparse.Namespace) -> int:
+def cmd_bridge_auth(
+    args: argparse.Namespace,
+    shared_env: Optional[dict] = None,
+    skip_reg_add: bool = False,
+) -> int:
     prefix = args.prefix
     sdir = steam_dir_for(prefix)
     if not (sdir / "steam.exe").is_file() and not (sdir / "Steam.exe").is_file():
@@ -323,21 +408,41 @@ def cmd_bridge_auth(args: argparse.Namespace) -> int:
         print(f"duosteam-real-ctl: missing DPAPI seal helper {args.seal_exe}", file=sys.stderr)
         return 1
 
-    env = clean_steam_env(prefix, contain=False)
-    proc = subprocess.run(
-        ["/usr/bin/wine", args.seal_exe],
-        input=f"{acct}\n{token}\n".encode("utf-8"),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=env,
-        timeout=45,
-    )
-    if proc.returncode != 0:
-        print(f"duosteam-real-ctl: DPAPI seal helper failed rc={proc.returncode}", file=sys.stderr)
+    env = shared_env if shared_env is not None else clean_steam_env(prefix, contain=False)
+    # Use an unlinked TemporaryFile + proc.wait() instead of stdout=PIPE/communicate():
+    # when duosteam-dpapi-seal.exe is the first Wine client after `wineserver -p 180`,
+    # Wine spawns persistent services.exe/winedevice.exe/plugplay.exe which inherit
+    # stdout/stderr FDs — communicate() would block forever waiting for pipe EOF even
+    # after duosteam-dpapi-seal.exe has already exited!
+    with tempfile.TemporaryFile(mode="w+b") as out_f:
+        proc = subprocess.Popen(
+            ["/usr/bin/wine", args.seal_exe],
+            stdin=subprocess.PIPE,
+            stdout=out_f,
+            stderr=subprocess.DEVNULL,
+            env=env,
+        )
+        try:
+            assert proc.stdin is not None
+            proc.stdin.write(f"{acct}\n{token}\n".encode("utf-8"))
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            rc = proc.wait(timeout=45)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            print("duosteam-real-ctl: DPAPI seal helper timed out", file=sys.stderr)
+            return 1
+        out_f.seek(0)
+        raw_out = out_f.read().decode("utf-8", errors="ignore")
+    if rc != 0:
+        print(f"duosteam-real-ctl: DPAPI seal helper failed rc={rc}", file=sys.stderr)
         return 1
 
     blob_hex = ""
-    for line in proc.stdout.decode("utf-8", errors="ignore").splitlines():
+    for line in raw_out.splitlines():
         cand = line.strip().lower()
         if len(cand) >= 64 and re.fullmatch(r"[0-9a-f]+", cand):
             blob_hex = cand
@@ -374,28 +479,29 @@ def cmd_bridge_auth(args: argparse.Namespace) -> int:
         encoding="utf-8",
     )
 
-    subprocess.run(
-        [
-            "/usr/bin/wine", "reg", "add",
-            r"HKCU\Software\Valve\Steam",
-            "/v", "AutoLoginUser", "/t", "REG_SZ", "/d", acct, "/f",
-        ],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=30,
-    )
-    subprocess.run(
-        [
-            "/usr/bin/wine", "reg", "add",
-            r"HKCU\Software\Valve\Steam",
-            "/v", "RememberPassword", "/t", "REG_DWORD", "/d", "1", "/f",
-        ],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=30,
-    )
+    if not skip_reg_add:
+        subprocess.run(
+            [
+                "/usr/bin/wine", "reg", "add",
+                r"HKCU\Software\Valve\Steam",
+                "/v", "AutoLoginUser", "/t", "REG_SZ", "/d", acct, "/f",
+            ],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+        )
+        subprocess.run(
+            [
+                "/usr/bin/wine", "reg", "add",
+                r"HKCU\Software\Valve\Steam",
+                "/v", "RememberPassword", "/t", "REG_DWORD", "/d", "1", "/f",
+            ],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+        )
     return 0
 
 
@@ -534,28 +640,124 @@ def cmd_stage_app(args: argparse.Namespace) -> int:
     return 0
 
 
+def _is_cef_stub_proc(comm: str, cmd: str, pid: Optional[int] = None) -> bool:
+    """Return True if process is our tiny Win64 duosteam_cef_stub.exe redirector."""
+    if comm.startswith("duosteam_cef_st") or "duosteam_cef_stub" in cmd:
+        return True
+    if pid is not None and ("steamwebhelper" in comm or "steamwebhelper" in cmd):
+        try:
+            maps = Path(f"/proc/{pid}/maps").read_text(encoding="utf-8", errors="ignore")
+            if "duosteam_cef_stub" in maps:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _is_real_cef_proc(comm: str, cmd: str, pid: Optional[int] = None) -> bool:
+    """Return True if process is a real Chromium CEF steamwebhelper process (excluding our stub)."""
+    if _is_cef_stub_proc(comm, cmd, pid=pid):
+        return False
+    if comm in (
+        "steamwebhelper",
+        "steamwebhelper.",
+        "crbrowsermain",
+        "crgpumain",
+        "crrenderermain",
+        "network.crutili",
+        "storage.crutili",
+        "data_decoder.cr",
+    ):
+        return True
+    return "steamwebhelper" in cmd
+
+
+_IGNORED_SHELL_COMMS = frozenset({
+    "sh", "bash", "dash", "zsh", "python", "python3",
+    "grep", "egrep", "fgrep", "rg", "pgrep", "pkill",
+    "awk", "sed", "ssh", "sshd", "sudo", "timeout",
+    "duosteam-real-c",
+})
+
+
 def _find_steam_pids() -> list:
     my_uid = os.getuid()
+    my_pid = os.getpid()
     pids = []
     for p in glob.glob("/proc/[0-9]*"):
         try:
+            pid_i = int(os.path.basename(p))
+            if pid_i == my_pid:
+                continue
             if os.stat(p).st_uid != my_uid:
                 continue
             comm = Path(f"{p}/comm").read_text(errors="ignore").strip().lower()
+            if comm in _IGNORED_SHELL_COMMS:
+                continue
             cmd = Path(f"{p}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore").lower()
             low = f"{comm} {cmd}"
             if any(tok in low for tok in STEAM_CONTAIN_TOKENS):
-                pids.append((int(os.path.basename(p)), comm, cmd))
+                pids.append((pid_i, comm, cmd))
         except OSError:
             pass
     return pids
 
 
+def _find_steam_exe_pid() -> Optional[int]:
+    found = [pid for pid, comm, _cmd in _find_steam_pids() if comm in ("steam.exe", "steam")]
+    return min(found) if found else None
+
+
 def _is_steam_exe_running() -> bool:
-    for _pid, comm, _cmd in _find_steam_pids():
-        if comm in ("steam.exe", "steam"):
-            return True
-    return False
+    return _find_steam_exe_pid() is not None
+
+
+def _count_cef_processes() -> int:
+    return sum(1 for pid, comm, cmd in _find_steam_pids() if _is_real_cef_proc(comm, cmd, pid=pid))
+
+
+def _count_stub_processes() -> int:
+    return sum(1 for pid, comm, cmd in _find_steam_pids() if _is_cef_stub_proc(comm, cmd, pid=pid))
+
+
+def _proc_mem_kb(pid: int) -> tuple:
+    """Return (rss_kb, pss_kb) for a single PID using /proc/<pid>/status and smaps_rollup."""
+    rss_kb = 0
+    pss_kb = -1
+    try:
+        for ln in Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="ignore").splitlines():
+            if ln.startswith("VmRSS:"):
+                parts = ln.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    rss_kb = int(parts[1])
+                break
+    except OSError:
+        pass
+    try:
+        for ln in Path(f"/proc/{pid}/smaps_rollup").read_text(encoding="utf-8", errors="ignore").splitlines():
+            if ln.startswith("Pss:"):
+                parts = ln.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    pss_kb = int(parts[1])
+                break
+    except OSError:
+        pass
+    if pss_kb < 0:
+        pss_kb = rss_kb
+    return (rss_kb, pss_kb)
+
+
+def _collect_prefix_memory_mb(prefix: str) -> tuple:
+    """Return (total_rss_mb, total_pss_mb) across all processes belonging to steam-real-prefix."""
+    total_rss_kb = 0
+    total_pss_kb = 0
+    for pid, comm, _cmd in _find_steam_pids():
+        if comm == "wineserver" and prefix and not _wineserver_matches_prefix(pid, prefix):
+            continue
+        rkb, pkb = _proc_mem_kb(pid)
+        total_rss_kb += rkb
+        total_pss_kb += pkb
+    return (round(total_rss_kb / 1024.0, 1), round(total_pss_kb / 1024.0, 1))
 
 
 def _prune_cef_renderers() -> int:
@@ -569,13 +771,16 @@ def _prune_cef_renderers() -> int:
         try:
             if os.stat(p).st_uid != my_uid:
                 continue
+            pid_i = int(os.path.basename(p))
             comm = Path(f"{p}/comm").read_text(errors="ignore").strip().lower()
+            cmd = Path(f"{p}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore").lower()
+            if _is_cef_stub_proc(comm, cmd, pid=pid_i):
+                continue
             is_rend = comm in ("crrenderermain", "data_decoder.cr")
             if not is_rend:
-                cmd = Path(f"{p}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore").lower()
                 is_rend = "steamwebhelper" in cmd and ("--type=renderer" in cmd or "data_decoder" in cmd)
             if is_rend:
-                os.kill(int(os.path.basename(p)), signal.SIGKILL)
+                os.kill(pid_i, signal.SIGKILL)
                 killed += 1
         except OSError:
             pass
@@ -596,7 +801,11 @@ def _signal_cr_gpu(sig: int) -> int:
         try:
             if os.stat(p).st_uid != my_uid:
                 continue
+            pid_i = int(os.path.basename(p))
             comm = Path(f"{p}/comm").read_text(errors="ignore").strip().lower()
+            cmd = Path(f"{p}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore").lower()
+            if _is_cef_stub_proc(comm, cmd, pid=pid_i):
+                continue
             is_aux = comm in (
                 "crgpumain",
                 "crbrowsermain",
@@ -606,10 +815,8 @@ def _signal_cr_gpu(sig: int) -> int:
                 "steamservice",
             )
             if not is_aux:
-                cmd = Path(f"{p}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore").lower()
                 is_aux = ("steamwebhelper" in cmd) or ("steamservice" in cmd)
             if is_aux:
-                pid_i = int(os.path.basename(p))
                 if sig == signal.SIGSTOP:
                     try:
                         Path(f"/proc/{pid_i}/oom_score_adj").write_text("800\n", encoding="utf-8")
@@ -638,19 +845,27 @@ def _wineserver_matches_prefix(pid: int, prefix: str) -> bool:
 
 
 def _active_user_nonzero(prefix: str) -> bool:
-    """Fast check of ActiveUser via user.reg or wine reg query without spawning storms."""
+    """Fast check of ActiveUser via wine reg query without blocking on inherited daemon stdout FDs."""
     if not _is_steam_exe_running():
         return False
     env = clean_steam_env(prefix, contain=False)
     try:
-        res = subprocess.run(
-            ["/usr/bin/wine", "reg", "query", r"HKCU\Software\Valve\Steam\ActiveProcess", "/v", "ActiveUser"],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-        )
-        out = res.stdout.decode("utf-8", errors="ignore").replace("\r", "")
+        with tempfile.TemporaryFile(mode="w+b") as out_f:
+            proc = subprocess.Popen(
+                ["/usr/bin/wine", "reg", "query", r"HKCU\Software\Valve\Steam\ActiveProcess", "/v", "ActiveUser"],
+                stdin=subprocess.DEVNULL,
+                stdout=out_f,
+                stderr=subprocess.DEVNULL,
+                env=env,
+            )
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                return False
+            out_f.seek(0)
+            out = out_f.read().decode("utf-8", errors="ignore").replace("\r", "")
         for ln in out.splitlines():
             if "ActiveUser" in ln:
                 val = ln.split()[-1].strip().lower()
@@ -687,10 +902,10 @@ def apply_a53_containment(
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-        elif (wineserver_big or idle_tight) and comm in ("steam.exe", "steam"):
-            # Active gameplay OR post-game idle: strictly confine Steam.exe to single LITTLE Core 0
-            # with SCHED_IDLE + uclamp_max=64 (cuts Steam.exe 210-277% -> ~20-34% CPU and
-            # wineserver IPC storm 56-99% -> ~8.3% while keeping SteamAPI/Denuvo IPC alive!).
+        elif (wineserver_big or idle_tight) and (comm in ("steam.exe", "steam") or _is_cef_stub_proc(comm, _cmd, pid=pid)):
+            # Active gameplay OR idle-warm/post-game idle: strictly confine Steam.exe (and tiny CEF stub)
+            # to single LITTLE Core 0 with SCHED_IDLE + uclamp_max=64 (cuts Steam.exe 210-277% -> ~20-34%
+            # CPU and wineserver IPC storm 56-99% -> ~8.3% while keeping SteamAPI/Denuvo IPC alive!).
             subprocess.run(["taskset", "-apc", "0", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             for tpath in glob.glob(f"/proc/{pid}/task/*"):
                 tid = os.path.basename(tpath)
@@ -731,15 +946,343 @@ def apply_a53_containment(
     return count
 
 
+def _reap_all_real_cef() -> int:
+    """Stage 2 Zero-CEF cutover: SIGKILL all real Chromium steamwebhelper.exe processes.
+
+    Called ONLY after arming DUOSTEAM_CEF_GATE_FILE so any respawn attempt by steam.exe
+    immediately hits libduo_cef_guard.so -> duosteam_cef_stub.exe (0% CPU, ~38 MiB RSS).
+    Never touches steam.exe, wineserver, or duosteam_cef_stub.exe.
+    """
+    killed = 0
+    for pid, comm, cmd in _find_steam_pids():
+        if _is_real_cef_proc(comm, cmd, pid=pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+                killed += 1
+            except OSError:
+                pass
+    return killed
+
+
+def _cef_gate_path() -> Path:
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    if not os.path.isdir(runtime_dir):
+        runtime_dir = "/tmp"
+    return Path(runtime_dir) / "duosteam-cef-zero.gate"
+
+
+def _arm_cef_gate() -> None:
+    try:
+        _cef_gate_path().write_text(f"{int(time.time())}\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _disarm_cef_gate() -> None:
+    try:
+        _cef_gate_path().unlink()
+    except OSError:
+        pass
+
+
+def _watchdog_pid_path() -> Path:
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    if not os.path.isdir(runtime_dir):
+        runtime_dir = "/tmp"
+    return Path(runtime_dir) / "duosteam-real-watchdog.pid"
+
+
+def _game_active_marker(prefix: str) -> Path:
+    return Path(prefix) / ".duo-game-active"
+
+
+def _cancel_idle_watchdog() -> None:
+    """Stop any previously spawned warm-pool idle watchdog safely."""
+    pid_file = _watchdog_pid_path()
+    if not pid_file.is_file():
+        return
+    try:
+        raw = pid_file.read_text(encoding="utf-8", errors="ignore").strip()
+        if raw.isdigit():
+            wpid = int(raw)
+            if wpid != os.getpid():
+                cmd_p = Path(f"/proc/{wpid}/cmdline")
+                if cmd_p.is_file():
+                    cmd = cmd_p.read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore")
+                    if "_idle-watchdog" in cmd and "duosteam-real-ctl" in cmd:
+                        try:
+                            os.kill(wpid, signal.SIGTERM)
+                        except OSError:
+                            pass
+    except OSError:
+        pass
+    try:
+        pid_file.unlink()
+    except OSError:
+        pass
+
+
+def _spawn_idle_watchdog(prefix: str, timeout_sec: int = DEFAULT_IDLE_WATCHDOG_TIMEOUT) -> None:
+    """Spawn detached idle watchdog that shuts down warm-pool Steam after inactivity / DuoSteam exit."""
+    _cancel_idle_watchdog()
+    timeout_val = max(1, int(timeout_sec))
+    try:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                os.path.abspath(__file__),
+                "_idle-watchdog",
+                "--prefix",
+                prefix,
+                "--timeout",
+                str(timeout_val),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+        _watchdog_pid_path().write_text(f"{proc.pid}\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _is_duosteam_ui_running() -> bool:
+    """Return True if the native DuoSteam Qt UI process is currently running for this user."""
+    my_uid = os.getuid()
+    for p in glob.glob("/proc/[0-9]*"):
+        try:
+            if os.stat(p).st_uid != my_uid:
+                continue
+            comm = Path(f"{p}/comm").read_text(errors="ignore").strip().lower()
+            if comm == "duosteam":
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _is_game_active(prefix: str) -> bool:
+    """Return True if a RealSteam game is active (marker present or duosteam-run real session live)."""
+    if _game_active_marker(prefix).is_file():
+        return True
+    my_uid = os.getuid()
+    real_pfx = os.path.realpath(prefix).rstrip("/") if prefix else ""
+    for p in glob.glob("/proc/[0-9]*"):
+        try:
+            if os.stat(p).st_uid != my_uid:
+                continue
+            cmd = Path(f"{p}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore")
+            if "duosteam-run" in cmd and ("--steam-mode real" in cmd or (real_pfx and real_pfx in cmd)):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _wait_wineserver_exit(prefix: str, timeout: float = 2.0) -> None:
+    """Poll until this prefix's wineserver and steam.exe exit (avoids fixed 1.5 s cold-boot stall)."""
+    deadline = time.monotonic() + timeout
+    saw_alive = False
+    while time.monotonic() < deadline:
+        alive = False
+        for pid, comm, _cmd in _find_steam_pids():
+            if comm in ("steam.exe", "steam"):
+                alive = True
+                break
+            if comm == "wineserver" and _wineserver_matches_prefix(pid, prefix):
+                alive = True
+                break
+        if not alive:
+            break
+        saw_alive = True
+        time.sleep(0.1)
+    if saw_alive:
+        time.sleep(0.1)
+
+
+def _wine_reg_escape(val: str) -> str:
+    return val.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _set_wine_reg_value(
+    reg_path: Path, section_key: str, value_name: str, raw_rhs: Optional[str]
+) -> bool:
+    """Atomically set or delete a value line ("name"=raw_rhs) inside a Wine .reg file.
+
+    When raw_rhs is None, removes the value and drops the section cleanly if no other values remain.
+    Returns True if the file was modified.
+    """
+    if not reg_path.is_file():
+        return False
+    orig = reg_path.read_text(encoding="utf-8", errors="ignore")
+    lines = orig.splitlines(keepends=True)
+
+    # Split into preamble + section blocks (each block begins with a [...] header line).
+    blocks = []
+    cur = []
+    for ln in lines:
+        if ln.startswith("[") and "]" in ln:
+            if cur:
+                blocks.append(cur)
+            cur = [ln]
+        else:
+            cur.append(ln)
+    if cur:
+        blocks.append(cur)
+
+    sec_re = re.compile(r"^\[([^\]]+)\](?:\s+\d+)?\s*$")
+    val_re = re.compile(rf'^"{re.escape(value_name)}"=', flags=re.I)
+    want_sec_low = section_key.lower()
+    new_val_line = f'"{value_name}"={raw_rhs}\n' if raw_rhs is not None else None
+
+    found_sec = False
+    out_blocks = []
+    for blk in blocks:
+        m = sec_re.match(blk[0].strip()) if blk else None
+        if not m or m.group(1).lower() != want_sec_low:
+            out_blocks.append(blk)
+            continue
+
+        found_sec = True
+        if raw_rhs is None:
+            filtered = [blk[0]]
+            has_other_val = False
+            for ln in blk[1:]:
+                s = ln.strip()
+                if val_re.match(s):
+                    continue
+                if s.startswith('"') or s.startswith("@="):
+                    has_other_val = True
+                filtered.append(ln)
+            if has_other_val:
+                out_blocks.append(filtered)
+            # Else drop empty section completely.
+        else:
+            updated = [blk[0]]
+            replaced = False
+            insert_at = 1
+            for ln in blk[1:]:
+                s = ln.strip()
+                if val_re.match(s):
+                    if not replaced:
+                        updated.append(new_val_line)
+                        replaced = True
+                    continue
+                updated.append(ln)
+                if not replaced and s.startswith("#"):
+                    insert_at = len(updated)
+            if not replaced:
+                updated.insert(insert_at, new_val_line)
+            out_blocks.append(updated)
+
+    if raw_rhs is not None and not found_sec:
+        if out_blocks and out_blocks[-1]:
+            last_ln = out_blocks[-1][-1]
+            if not last_ln.endswith("\n"):
+                out_blocks[-1][-1] = last_ln + "\n"
+            if out_blocks[-1][-1].strip() != "":
+                out_blocks[-1].append("\n")
+        out_blocks.append([f"[{section_key}]\n", new_val_line])
+
+    new_txt = "".join("".join(b) for b in out_blocks)
+    if new_txt == orig:
+        return False
+
+    tmp_path = reg_path.with_name(reg_path.name + f".tmp.{os.getpid()}")
+    tmp_path.write_text(new_txt, encoding="utf-8")
+    os.replace(str(tmp_path), str(reg_path))
+    return True
+
+
+def _set_wine_reg_string(
+    reg_path: Path, section_key: str, value_name: str, value_data: Optional[str]
+) -> bool:
+    """Atomically set or delete a REG_SZ value inside a Wine .reg file (must run while wineserver is stopped)."""
+    rhs = f'"{_wine_reg_escape(value_data)}"' if value_data is not None else None
+    return _set_wine_reg_value(reg_path, section_key, value_name, rhs)
+
+
+def _set_wine_reg_dword(
+    reg_path: Path, section_key: str, value_name: str, dword_val: int
+) -> bool:
+    """Atomically set a REG_DWORD value inside a Wine .reg file (must run while wineserver is stopped)."""
+    return _set_wine_reg_value(reg_path, section_key, value_name, f"dword:{dword_val & 0xFFFFFFFF:08x}")
+
+
+def _has_ifeo_cef_stub(prefix: str) -> bool:
+    """Return True if system.reg currently has an IFEO Debugger entry for steamwebhelper.exe."""
+    system_reg = Path(prefix) / "system.reg"
+    if not system_reg.is_file():
+        return False
+    try:
+        txt = system_reg.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    in_sec = False
+    sec_re = re.compile(r"^\[([^\]]+)\](?:\s+\d+)?\s*$")
+    want_secs = {s.lower() for s in STEAM_IFEO_SECTIONS}
+    for ln in txt.splitlines():
+        s = ln.strip()
+        m = sec_re.match(s)
+        if m:
+            in_sec = m.group(1).lower() in want_secs
+            continue
+        if in_sec and s.lower().startswith('"debugger"='):
+            return True
+    return False
+
+
+def apply_ifeo_cef_stub(prefix: str, enable: bool, cef_stub: str = DEFAULT_CEF_STUB) -> bool:
+    """Apply or cleanly remove Wine Registry IFEO Debugger for steamwebhelper.exe in system.reg.
+
+    Must be called AFTER wineserver -k so exiting wineserver cannot flush stale registry state.
+    Returns True if IFEO Debugger is actively configured on disk, False otherwise.
+    """
+    system_reg = Path(prefix) / "system.reg"
+    if not system_reg.is_file():
+        return False
+
+    if enable:
+        if not cef_stub or not os.path.isfile(cef_stub):
+            print(
+                f"duosteam-real-ctl: warning: Zero-CEF stub not found at {cef_stub}; clearing IFEO",
+                file=sys.stderr,
+            )
+            enable = False
+
+    if enable:
+        win_stub = "Z:" + os.path.abspath(cef_stub).replace("/", "\\")
+        for sec in STEAM_IFEO_SECTIONS:
+            _set_wine_reg_string(system_reg, sec, "Debugger", win_stub)
+        return True
+
+    for sec in STEAM_IFEO_SECTIONS:
+        _set_wine_reg_string(system_reg, sec, "Debugger", None)
+    return False
+
+
 def cmd_contain(args: argparse.Namespace) -> int:
-    _prune_cef_renderers()
+    if _cef_gate_path().is_file() and _count_cef_processes() > 0:
+        _reap_all_real_cef()
+    elif _count_cef_processes() > 0:
+        _prune_cef_renderers()
     apply_a53_containment(args.uclamp, prefix=getattr(args, "prefix", ""), wineserver_big=False)
     return 0
 
 
 def cmd_game_enter(args: argparse.Namespace) -> int:
-    """Prepare steam-real-prefix for active gameplay: prune CEF renderers, pin wineserver to BIG A73 Core 6, pause CrGpuMain, and write back frozen zram0 pages to eMMC."""
-    _prune_cef_renderers()
+    """Prepare steam-real-prefix for active gameplay: disarm idle watchdog, reap/prune CEF, pin wineserver to BIG A73 Core 6, pause CrGpuMain, and write back frozen zram0 pages to eMMC."""
+    _cancel_idle_watchdog()
+    try:
+        _game_active_marker(args.prefix).write_text(f"{int(time.time())}\n", encoding="utf-8")
+    except OSError:
+        pass
+    if _cef_gate_path().is_file() and _count_cef_processes() > 0:
+        _reap_all_real_cef()
+    elif _count_cef_processes() > 0:
+        _prune_cef_renderers()
     apply_a53_containment(args.uclamp, prefix=args.prefix, wineserver_big=True)
     _signal_cr_gpu(signal.SIGSTOP)
     if os.path.isfile("/usr/local/sbin/duo-zram-wb-flush"):
@@ -759,20 +1302,33 @@ def cmd_game_exit(args: argparse.Namespace) -> int:
     """Quietly idle steam-real-prefix after game exit: demote wineserver to A53 0-3, keep steam.exe
     confined to cpu0 (SCHED_IDLE + uclamp_max=64) and auxiliary CEF/steamservice paused so desktop
     idle stays cool (~0 RPM) instead of burning 153% CPU / 5.7 W / 70 C while awaiting the next game."""
-    _prune_cef_renderers()
+    try:
+        _game_active_marker(args.prefix).unlink()
+    except OSError:
+        pass
+    if _cef_gate_path().is_file() and _count_cef_processes() > 0:
+        _reap_all_real_cef()
+    elif _count_cef_processes() > 0:
+        _prune_cef_renderers()
     apply_a53_containment(args.uclamp, prefix=args.prefix, wineserver_big=False, idle_tight=True)
     return 0
 
 
 def cmd_shutdown(args: argparse.Namespace) -> int:
     prefix = args.prefix
+    _cancel_idle_watchdog()
+    _disarm_cef_gate()
+    try:
+        _game_active_marker(prefix).unlink()
+    except OSError:
+        pass
     sdir = steam_dir_for(prefix)
     steam_exe = sdir / "steam.exe"
     if not steam_exe.is_file():
         steam_exe = sdir / "Steam.exe"
     env = clean_steam_env(prefix, contain=False)
     _signal_cr_gpu(signal.SIGCONT)
-    for pid, comm, _cmd in _find_steam_pids():
+    for pid, _comm, _cmd in _find_steam_pids():
         try:
             os.kill(pid, signal.SIGCONT)
         except OSError:
@@ -796,28 +1352,77 @@ def cmd_shutdown(args: argparse.Namespace) -> int:
     return 0
 
 
-def tune_steam_prefs(prefix: str) -> None:
-    """Apply lightweight official Steam client preferences (disable Remote Play + Overlay + Wine floating systray)."""
+def cmd_idle_watchdog(args: argparse.Namespace) -> int:
+    """Detached warm-pool watchdog: shuts down idle Steam.exe after timeout or DuoSteam exit."""
+    prefix = args.prefix
+    timeout_s = max(1.0, float(args.timeout))
+    pid_file = _watchdog_pid_path()
+    try:
+        pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    except OSError:
+        pass
+
+    start_ts = time.monotonic()
+    ui_was_running = _is_duosteam_ui_running()
+    ui_closed_since: Optional[float] = None
+    poll_s = min(15.0, max(1.0, timeout_s / 4.0))
+    grace_s = min(30.0, timeout_s)
+
+    try:
+        while True:
+            time.sleep(poll_s)
+            if not _is_steam_exe_running():
+                break
+            if _is_game_active(prefix):
+                break
+            now = time.monotonic()
+            if _is_duosteam_ui_running():
+                ui_was_running = True
+                ui_closed_since = None
+            elif ui_was_running:
+                if ui_closed_since is None:
+                    ui_closed_since = now
+                elif (now - ui_closed_since) >= grace_s:
+                    cmd_shutdown(argparse.Namespace(prefix=prefix))
+                    break
+            if (now - start_ts) >= timeout_s:
+                cmd_shutdown(argparse.Namespace(prefix=prefix))
+                break
+    finally:
+        try:
+            if pid_file.is_file() and pid_file.read_text(encoding="utf-8", errors="ignore").strip() == str(os.getpid()):
+                pid_file.unlink()
+        except OSError:
+            pass
+    return 0
+
+
+def tune_steam_prefs(
+    prefix: str,
+    cef_mode: str = "both",
+    cef_stub: str = DEFAULT_CEF_STUB,
+    auto_login_user: str = "",
+) -> bool:
+    """Apply lightweight official Steam client preferences (IFEO Zero-CEF + AutoLoginUser + disable Remote Play + Overlay + Wine floating systray).
+
+    Returns True if Wine IFEO Debugger for steamwebhelper.exe is active on disk.
+    """
+    # Apply or clear Wine Registry IFEO for steamwebhelper.exe in system.reg (100% ToS-clean, reversible).
+    want_ifeo = str(cef_mode or "").strip().lower() in ("ifeo", "both")
+    ifeo_active = apply_ifeo_cef_stub(prefix, enable=want_ifeo, cef_stub=cef_stub)
+
     # Disable Wine explorer.exe floating "Wine System Tray" window (which appears on native Wayland
     # when no X11 systray exists and breaks KWin direct scanout: 16.0% -> 0.30% KWin GPU!).
     # Wine reads HKCU\Software\Wine\Explorer\ShowSystray as REG_DWORD (0 = disabled).
+    # Also write AutoLoginUser + RememberPassword=1 directly to user.reg while wineserver is stopped
+    # so ensure-running never wastes ~3-4s spawning two `wine reg add` processes on cold boot!
     user_reg = Path(prefix) / "user.reg"
     if user_reg.is_file():
         try:
-            rtxt = user_reg.read_text(encoding="utf-8", errors="ignore")
-            orig = rtxt
-            rtxt = re.sub(r'^"ShowSystray"=.*$', '"ShowSystray"=dword:00000000', rtxt, flags=re.M)
-            if '"ShowSystray"=dword:00000000' not in rtxt:
-                if "[Software\\\\Wine\\\\Explorer]" in rtxt:
-                    rtxt = rtxt.replace(
-                        "[Software\\\\Wine\\\\Explorer]",
-                        '[Software\\\\Wine\\\\Explorer]\n"ShowSystray"=dword:00000000',
-                        1,
-                    )
-                else:
-                    rtxt = rtxt.rstrip() + '\n\n[Software\\\\Wine\\\\Explorer]\n"ShowSystray"=dword:00000000\n'
-            if rtxt != orig:
-                user_reg.write_text(rtxt, encoding="utf-8")
+            _set_wine_reg_dword(user_reg, r"Software\\Wine\\Explorer", "ShowSystray", 0)
+            if auto_login_user:
+                _set_wine_reg_string(user_reg, r"Software\\Valve\\Steam", "AutoLoginUser", auto_login_user)
+                _set_wine_reg_dword(user_reg, r"Software\\Valve\\Steam", "RememberPassword", 1)
         except OSError:
             pass
 
@@ -843,6 +1448,63 @@ def tune_steam_prefs(prefix: str) -> None:
                 p.write_text(txt, encoding="utf-8")
         except OSError:
             pass
+    return ifeo_active
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    """Report current persistent official Steam.exe runtime status (optionally as JSON)."""
+    prefix = args.prefix
+    steam_pid = _find_steam_exe_pid()
+    running = steam_pid is not None
+    logged_in = _active_user_nonzero(prefix) if running else False
+    rss_mb, pss_mb = _collect_prefix_memory_mb(prefix) if running else (0.0, 0.0)
+    cef_count = _count_cef_processes() if running else 0
+    stub_count = _count_stub_processes() if running else 0
+
+    mode = ""
+    mode_stamp = Path(prefix) / ".duo-display-mode"
+    if mode_stamp.is_file():
+        try:
+            mode = mode_stamp.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            mode = ""
+
+    cef_mode = ""
+    cef_stamp = Path(prefix) / ".duo-cef-mode"
+    if cef_stamp.is_file():
+        try:
+            cef_mode = cef_stamp.read_text(encoding="utf-8", errors="ignore").strip().lower()
+        except OSError:
+            cef_mode = ""
+    if cef_mode not in CEF_MODES:
+        cef_mode = resolve_cef_mode(zero_cef=True)
+        if cef_mode == "off" and _has_ifeo_cef_stub(prefix):
+            cef_mode = "ifeo"
+
+    zero_cef_active = (cef_mode != "off" and cef_count == 0) if running else (cef_mode != "off")
+
+    payload = {
+        "running": running,
+        "loggedIn": logged_in,
+        "steamPid": steam_pid,
+        "rssMb": rss_mb,
+        "pssMb": pss_mb,
+        "cefCount": cef_count,
+        "stubCount": stub_count,
+        "mode": mode or "unknown",
+        "zeroCef": zero_cef_active,
+        "cefMode": cef_mode,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(payload))
+    else:
+        state = "logged-in" if logged_in else ("running" if running else "stopped")
+        print(
+            f"steam={state} pid={steam_pid or '-'} rss={rss_mb:.1f}MiB pss={pss_mb:.1f}MiB "
+            f"cef={cef_count} stub={stub_count} mode={payload['mode']} "
+            f"zeroCef={str(zero_cef_active).lower()} cefMode={cef_mode}"
+        )
+    return 0
 
 
 def cmd_ensure_running(args: argparse.Namespace) -> int:
@@ -858,13 +1520,34 @@ def cmd_ensure_running(args: argparse.Namespace) -> int:
     use_wayland = bool(getattr(args, "wayland", False))
     render_scale = str(getattr(args, "render_scale", "") or "").strip() if use_wayland else ""
     desired_mode = f"wayland:{render_scale or '1'}" if use_wayland else "x11"
+    idle_warm = bool(getattr(args, "idle_warm", False))
+    idle_timeout = int(getattr(args, "idle_timeout", DEFAULT_IDLE_WATCHDOG_TIMEOUT))
+    cef_stub = str(getattr(args, "cef_stub", "") or os.environ.get("DUOSTEAM_CEF_STUB", DEFAULT_CEF_STUB))
+    cef_guard_so = str(getattr(args, "cef_guard", "") or os.environ.get("DUOSTEAM_CEF_GUARD_SO", DEFAULT_CEF_GUARD_SO))
+
+    zero_cef_enabled = not bool(getattr(args, "no_zero_cef", False))
+    desired_cef_mode = resolve_cef_mode(
+        zero_cef=zero_cef_enabled,
+        cef_mode_arg=str(getattr(args, "cef_mode", "") or ""),
+    )
+
     mode_stamp = Path(prefix) / ".duo-display-mode"
+    cef_stamp = Path(prefix) / ".duo-cef-mode"
     current_mode = ""
     if mode_stamp.is_file():
         try:
             current_mode = mode_stamp.read_text(encoding="utf-8", errors="ignore").strip()
         except OSError:
             current_mode = ""
+    current_cef_mode = ""
+    if cef_stamp.is_file():
+        try:
+            current_cef_mode = cef_stamp.read_text(encoding="utf-8", errors="ignore").strip().lower()
+        except OSError:
+            current_cef_mode = ""
+
+    if not idle_warm:
+        _cancel_idle_watchdog()
 
     if _is_steam_exe_running():
         for pid, _comm, _cmd in _find_steam_pids():
@@ -872,50 +1555,79 @@ def cmd_ensure_running(args: argparse.Namespace) -> int:
                 os.kill(pid, signal.SIGCONT)
             except OSError:
                 pass
-    if _active_user_nonzero(prefix) and current_mode == desired_mode:
-        _prune_cef_renderers()
-        apply_a53_containment(args.uclamp, prefix=prefix, wineserver_big=False)
+    if _active_user_nonzero(prefix) and current_mode == desired_mode and current_cef_mode == desired_cef_mode:
+        if desired_cef_mode in ("ifeo", "both") and os.path.isfile(cef_guard_so) and os.path.isfile(cef_stub):
+            _arm_cef_gate()
+            if _count_cef_processes() > 0:
+                _reap_all_real_cef()
+                time.sleep(0.3)
+                _reap_all_real_cef()
+        elif _count_cef_processes() > 0:
+            _prune_cef_renderers()
+        apply_a53_containment(args.uclamp, prefix=prefix, wineserver_big=False, idle_tight=idle_warm)
+        if idle_warm:
+            _spawn_idle_watchdog(prefix, idle_timeout)
         return 0
 
-    # Ensure unified session.vault -> DPAPI ConnectCache bridge is seeded.
-    # P3-D: After a cold Steam.exe shutdown, Steam consumes/rotates its ConnectCache
-    # token while leaving the key name in local.vdf. Force re-sealing from session.vault
-    # on cold boot (Steam.exe not running) and on retry >= 2 so stale tokens never time out.
-    cold_boot = (not _is_steam_exe_running()) or (current_mode != desired_mode)
+    # Read account name in pure Python (zero Wine spawn!) so tune_steam_prefs() writes
+    # AutoLoginUser + RememberPassword=1 directly to user.reg while wineserver is stopped.
+    cold_boot = (
+        (not _is_steam_exe_running())
+        or (current_mode != desired_mode)
+        or (current_cef_mode != desired_cef_mode)
+    )
+    vault_acct = ""
     if os.path.isfile(args.vault):
-        bridge_ns = argparse.Namespace(
-            prefix=prefix,
-            vault=args.vault,
-            seal_exe=args.seal_exe,
-            force=cold_boot,
-        )
-        cmd_bridge_auth(bridge_ns)
+        try:
+            vault_acct = read_session_vault(args.vault).get("account_name", "")
+        except Exception:
+            vault_acct = ""
 
     wuser = wine_user_for(prefix)
     htmlcache = Path(prefix) / "drive_c" / "users" / wuser / "AppData" / "Local" / "Steam" / "htmlcache"
     clog = sdir / "logs" / "connection_log.txt"
 
     for attempt in range(1, args.retries + 1):
-        env = clean_steam_env(prefix, contain=False, wayland=use_wayland, render_scale=render_scale)
+        # Stage 1: ensure Zero-CEF gate is DISARMED during initial boot so Valve Steam 1797911173
+        # completes its CM login state machine via real steamwebhelper.exe (~10s), before Stage 2
+        # arms the gate and reaps all Chromium processes immediately post-logon!
+        _disarm_cef_gate()
+        env = clean_steam_env(
+            prefix,
+            contain=False,
+            wayland=use_wayland,
+            render_scale=render_scale,
+            cef_mode=desired_cef_mode,
+            cef_stub=cef_stub,
+            cef_guard_so=cef_guard_so,
+        )
         _signal_cr_gpu(signal.SIGCONT)
         subprocess.run(["/usr/bin/wineserver", "-k"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(1.5)
-        # Apply user.reg (ShowSystray=0) and Steam localconfig tweaks AFTER wineserver -k so
-        # exiting wineserver cannot flush stale registry state over user.reg!
-        tune_steam_prefs(prefix)
-        if attempt >= 2 and os.path.isfile(args.vault):
+        _wait_wineserver_exit(prefix, timeout=2.0)
+        # Apply system.reg IFEO Zero-CEF + user.reg (ShowSystray=0, AutoLoginUser, RememberPassword=1)
+        # + Steam localconfig tweaks AFTER wineserver -k so exiting wineserver cannot clobber disk!
+        ifeo_active = tune_steam_prefs(
+            prefix,
+            cef_mode=desired_cef_mode,
+            cef_stub=cef_stub,
+            auto_login_user=vault_acct,
+        )
+        if attempt >= 3 and htmlcache.is_dir():
+            shutil.rmtree(htmlcache, ignore_errors=True)
+
+        # Single persistent wineserver startup — reused for BOTH DPAPI seal helper AND steam.exe
+        # (eliminates ~7-9s wasted double wineserver cold boot + double `wine reg add`!).
+        subprocess.run(["/usr/bin/wineserver", "-p", "180"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.05)
+
+        if os.path.isfile(args.vault):
             bridge_ns = argparse.Namespace(
                 prefix=prefix,
                 vault=args.vault,
                 seal_exe=args.seal_exe,
-                force=True,
+                force=(cold_boot or attempt >= 2),
             )
-            cmd_bridge_auth(bridge_ns)
-        if attempt >= 3 and htmlcache.is_dir():
-            shutil.rmtree(htmlcache, ignore_errors=True)
-
-        subprocess.run(["/usr/bin/wineserver", "-p", "180"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(0.5)
+            cmd_bridge_auth(bridge_ns, shared_env=env, skip_reg_add=bool(vault_acct))
 
         start_lines = 0
         if clog.is_file():
@@ -924,10 +1636,12 @@ def cmd_ensure_running(args: argparse.Namespace) -> int:
             except OSError:
                 start_lines = 0
 
+        guard_active = bool(env.get("DUOSTEAM_CEF_STUB_PATH"))
+        boot_args = build_steam_boot_args(desired_cef_mode, stub_available=(ifeo_active or guard_active))
         log_path = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "duosteam-real-steam.log"
         with log_path.open("wb") as logf:
             subprocess.Popen(
-                ["/usr/bin/wine", str(steam_exe), *STEAM_BOOT_ARGS],
+                ["/usr/bin/wine", str(steam_exe), *boot_args],
                 env=env,
                 stdout=logf,
                 stderr=subprocess.STDOUT,
@@ -938,7 +1652,7 @@ def cmd_ensure_running(args: argparse.Namespace) -> int:
         logged_in = False
         poll_idx = 0
         while time.monotonic() < deadline:
-            time.sleep(2.0)
+            time.sleep(0.25)
             poll_idx += 1
             if clog.is_file():
                 try:
@@ -950,23 +1664,41 @@ def cmd_ensure_running(args: argparse.Namespace) -> int:
                 except OSError:
                     pass
             # Offline cached session support: if Steam authenticates locally via loginusers.vdf
-            # without CM connectivity, ActiveUser becomes non-zero after ~12s.
-            if not logged_in and poll_idx >= 6 and (poll_idx % 4 == 0):
+            # without CM connectivity, ActiveUser becomes non-zero after ~8s (poll every 5s).
+            if not logged_in and poll_idx >= 32 and (poll_idx % 20 == 0):
                 if _active_user_nonzero(prefix):
                     logged_in = True
             if logged_in:
                 break
 
         if logged_in:
+            # Ensure ActiveUser is populated in Steam ActiveProcess registry before Stage 2 cutover.
+            au_deadline = time.monotonic() + 5.0
+            while time.monotonic() < au_deadline:
+                if _active_user_nonzero(prefix):
+                    break
+                time.sleep(0.25)
             try:
                 mode_stamp.write_text(desired_mode + "\n", encoding="utf-8")
+                cef_stamp.write_text(desired_cef_mode + "\n", encoding="utf-8")
             except OSError:
                 pass
-            time.sleep(3.0)
-            _prune_cef_renderers()
-            time.sleep(0.3)
-            _prune_cef_renderers()
-            apply_a53_containment(args.uclamp, prefix=prefix, wineserver_big=False)
+            if guard_active and desired_cef_mode in ("ifeo", "both"):
+                # Stage 2 Post-Logon Zero-CEF Cutover:
+                # Arm gate BEFORE SIGKILL so any respawn immediately hits duosteam_cef_stub.exe!
+                _arm_cef_gate()
+                _reap_all_real_cef()
+                time.sleep(0.4)
+                if _count_cef_processes() > 0:
+                    _reap_all_real_cef()
+            elif _count_cef_processes() > 0:
+                time.sleep(3.0)
+                _prune_cef_renderers()
+                time.sleep(0.3)
+                _prune_cef_renderers()
+            apply_a53_containment(args.uclamp, prefix=prefix, wineserver_big=False, idle_tight=idle_warm)
+            if idle_warm:
+                _spawn_idle_watchdog(prefix, idle_timeout)
             return 0
 
     print("duosteam-real-ctl: Steam.exe failed to reach authenticated state within timeout", file=sys.stderr)
@@ -1002,7 +1734,52 @@ def main() -> int:
     p_run.add_argument("--uclamp", type=int, default=384)
     p_run.add_argument("--wayland", action="store_true")
     p_run.add_argument("--render-scale", default="")
+    p_run.add_argument(
+        "--zero-cef",
+        action="store_true",
+        default=True,
+        help="Suppress Chromium CEF via Wine IFEO stub and/or -no-browser (default ON unless DUOSTEAM_ALLOW_STEAM_CEF=1)",
+    )
+    p_run.add_argument(
+        "--no-zero-cef",
+        action="store_true",
+        default=False,
+        help="Disable Zero-CEF suppression and restore stock Chromium CEF",
+    )
+    p_run.add_argument(
+        "--cef-mode",
+        choices=CEF_MODES,
+        default="",
+        help="Explicit CEF suppression mode for A/B comparison: ifeo | nobrowser | both | off",
+    )
+    p_run.add_argument(
+        "--cef-stub",
+        default=os.environ.get("DUOSTEAM_CEF_STUB", DEFAULT_CEF_STUB),
+        help="Path to Win64 duosteam_cef_stub.exe used by CEF guard & IFEO",
+    )
+    p_run.add_argument(
+        "--cef-guard",
+        default=os.environ.get("DUOSTEAM_CEF_GUARD_SO", DEFAULT_CEF_GUARD_SO),
+        help="Path to ARM64 libduo_cef_guard.so LD_PRELOAD redirector",
+    )
+    p_run.add_argument(
+        "--idle-warm",
+        action="store_true",
+        default=False,
+        help="Background warm-pool boot: jail Steam.exe to cpu0 SCHED_IDLE uclamp_max=64 + spawn idle watchdog",
+    )
+    p_run.add_argument(
+        "--idle-timeout",
+        type=int,
+        default=DEFAULT_IDLE_WATCHDOG_TIMEOUT,
+        help="Idle watchdog timeout in seconds for --idle-warm (default: 900 = 15 min)",
+    )
     p_run.set_defaults(func=cmd_ensure_running)
+
+    p_status = sub.add_parser("status")
+    p_status.add_argument("--prefix", default=DEFAULT_PREFIX)
+    p_status.add_argument("--json", action="store_true")
+    p_status.set_defaults(func=cmd_status)
 
     p_con = sub.add_parser("contain")
     p_con.add_argument("--prefix", default=DEFAULT_PREFIX)
@@ -1022,6 +1799,11 @@ def main() -> int:
     p_stop = sub.add_parser("shutdown")
     p_stop.add_argument("--prefix", default=DEFAULT_PREFIX)
     p_stop.set_defaults(func=cmd_shutdown)
+
+    p_wd = sub.add_parser("_idle-watchdog")
+    p_wd.add_argument("--prefix", default=DEFAULT_PREFIX)
+    p_wd.add_argument("--timeout", type=int, default=DEFAULT_IDLE_WATCHDOG_TIMEOUT)
+    p_wd.set_defaults(func=cmd_idle_watchdog)
 
     args = parser.parse_args()
     return args.func(args)
