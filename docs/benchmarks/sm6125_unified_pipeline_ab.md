@@ -93,3 +93,30 @@ Probed real Win64 Media Foundation (`mfplat.dll` / `IMFSourceReader`, `toolkit/p
   - **`verify-global-persistence.sh`:** **`PASS=52 FAIL=0`** (`G02 Zero GPU/SMMU/kernel faults in dmesg` — **`DMESG_CLEAN`**)
   - **`duosteam-selftest` (post-reboot):** **`DUOSTEAM_SELFTEST_PASS (12/12)`** (live `session.vault` untouched at `0600`)
   - **MicroSD Rescue Card (`mmcblk0p2` → `/mnt/sd`) Parity Sync:** **8/8 SHA-256 `[MATCH]`** across `duosteam`, `duosteam-selftest`, `duosteam-run`, `duosteam-real-ctl`, `duosteam_cef_stub.exe`, `libduo_cef_guard.so`, `dxvk-2.7.1/arm64ec/d3d11.dll`, `dxvk-2.7.1/x32/d3d11.dll`, and migrated `duosteam.db` (`/mnt/sd/etc/fstab` `LABEL=STORAGE /` and `/mnt/sd/DuoLibrary` untouched, `384 GiB` free).
+
+---
+
+## 6. Post-Feedback Hardening, Crisp Visuals, Load-Time Speedup & Per-Game Controls (`2026-12-27`)
+
+Following live user feedback on *Hatsune Miku: Project DIVA Mega Mix+* (`1761390`) and DuoSteam bottom-screen UX, all 6 reported issues were resolved and A/B-verified on `10.55.0.1`:
+
+| Issue / Area | BEFORE (Measured on `10.55.0.1`) | AFTER (Verified on `10.55.0.1`) | Delta / Verdict |
+|---|---|---|---|
+| **1. ZRAM / Zero-OOM Hardening** | `zram0 mem_limit=0` (uncapped, `~2.0 GiB` `zspages` starving `Normal` zone -> `472 kB` free, OOM kill + `page allocation failure`) | `zram0 mem_limit=896 MiB` (`939524096 B`), `duo-zram-wb-guard.timer` (`8s` A53 guard `@384 MiB`), `vm.min_free_kbytes=65536`, `vm.watermark_scale_factor=200` | **`0.0 MiB` peak `zram0 mem_used` across 2× full Miku launches, `0` OOM / `0` `dmesg` faults** |
+| **2. Resolution-Switch Crash Fix (DXVK `0008` v2)** | Switching display mode/res under Miku could OOM-kill / stall due to retained multi-tier DRS RTs & undrained CS on resize | `D3D11SwapChain::ChangeProperties` drains CS/GPU + evicts inactive DRS tiers (`OnSwapChainResize`), max 2 retained tiers, destructor tier cleanup | **5× consecutive in-game display/res switches survived (`0` crashes, `0` OOM, `0` `dmesg` faults)** |
+| **3. Miku Visual Crispness (`1761390`)** | Blurry `renderScale=0.5` (`960×540`) + static `dxvkRtScale=0.4375` (`560×316`) + `50%` IQ (`.ldat.low50`) | `renderScale=0.75` (`1440×810` HUD/notes -> QSEED3 1080p) + `100%` IQ (`.bak-low1080`) + Adaptive DRS `40 FPS` (`0.50..1.00`) | **Razor-sharp UI/3D; *Cat Food* 3D `38.62 med FPS` (`37.07 avg`, `25.89 ms`), `0` audio xruns (`480/48000`)** |
+| **4. Load-Time Speedup & Warm-Pool Lock** | Cold `totalToExec=31.42 s` (`gameEnter` `6.75 s`), Warm `4.12 s` (`steamReady` `0.96 s`, `gameEnter` `1.64 s`); mid-warm Play killed warm pool (`wineserver -k` double-boot!) | `flock` warm-pool join (`same_steam_pid: true`, `0` double-boot), `duosteam-real-ready.json`, syscall A53 containment + async wb-flush, skip PE DRM/native scans on `RealSteam`, `DXVK_STATE_CACHE_PATH=Z:...` | **Cold `totalToExec`: `31.42 s -> 21.24 s` (`-32.4%`, `-10.2 s`); Warm `totalToExec`: `4.12 s -> 1.13 s` (`-72.6%`); `gameEnter`: `6.75 s -> 0.27 s` (`-96.0%`)** |
+| **5. Bottom-Screen Telemetry Cleanup** | Redundant Trackpad button in Row 6 of `Telemetry` tab despite `Trackpad` tab in top bar | Removed `m_jumpTrackpadBtn`; Row 6 holds only `🌙 Dim Screen` & `Exit Game` | **Verified in `duosteam-selftest` (13/13) & Visual QA (`800×520`, `0` clipping)** |
+| **6. Miku Positional Buttons + Live Controls Tab** | Miku defaulted to `global` (Nintendo labels swapped vs PS `×/○/□/△`); no live in-game remapper | DB v3 migration (`1761390 -> "xbox"` -> `gamepad-pure.yaml`), new in-game `Controls` tab (4 quick presets + 14-button touch grid -> InputPlumber YAML), `duo-gamemode-ctl apply-profile` + NOPASSWD sudoers | **`duosteam-selftest` `13/13 PASS`, `--live-gamepad-probe PASS` (`apply-profile` `148 ms` end-to-end incl. sudo, clean desktop restore on `off`)** |
+
+- *Shader Cache Audit Note:* Confirmed upstream **DXVK 2.7.1** removed `.dxvk-cache` / `DXVK_STATE_CACHE` completely (only legacy `dxvk-sarek` 1.10.x uses it, now fixed with `Z:` Win32 path prefix); DXVK 2.7.1 pipelines persist via Mesa Turnip `MESA_SHADER_CACHE_DIR` (`mesa_shader_cache_sf`).
+- **Integrated Commits on `main` (zero binaries in git):**
+  - `2b83db8` — `fix(mem,dxvk,ledger)`: SM6125 Zero-OOM zram hardening (`mem_limit=896M`, `8s` guard, `watermark_scale_factor=200`), DXVK `0008` resize tier eviction & crisp Miku DRS ledger
+  - `2a90bb7` — `perf(duosteam)`: `flock` warm-pool join, `duosteam-real-ready.json`, syscall A53 containment, fast paths & `DXVK_STATE_CACHE_PATH=Z:`
+  - `a72c344` — `duosteam`: remove redundant Trackpad button, Miku DB v3 positional layout migration, live per-game `Controls` remapper & `duo-gamemode-ctl apply-profile` + sudoers
+- **Post-Deployment Cold-Reboot Persistence & MicroSD Rescue Sync (`10.55.0.1`):**
+  - **Cold Boot:** `13.676 s` (`2.240 s` kernel + `11.436 s` userspace, `graphical.target 9.762 s`; `zram0 mem_limit=939524096`, `vm.min_free_kbytes=65536`, `vm.watermark_scale_factor=200`, `duo-zram-wb-guard.timer enabled & active`)
+  - **`duo-health-check.sh`:** **`PASS=23 WARN=0 FAIL=0`**
+  - **`verify-global-persistence.sh`:** **`PASS=52 FAIL=0`** (`G02 Zero GPU/SMMU/kernel faults in dmesg` — **`DMESG_CLEAN`**)
+  - **`duosteam-selftest` (post-reboot):** **`DUOSTEAM_SELFTEST_PASS (13/13)`** + **`DUOSTEAM_LIVE_GAMEPAD_PROBE_PASS (on=316ms off=251ms)`** (`session.vault` untouched at `0600`)
+  - **MicroSD Rescue Card (`mmcblk0p2` → `/mnt/sd`) Parity Sync:** **`22/22` SHA-256 `[MATCH]`** across `duosteam`, `duosteam-selftest`, `duosteam-run`, `duosteam-real-ctl`, `duo-gamemode-ctl`, `duo-zram-backing-attach`, `duo-zram-wb-flush`, `99-zram.conf`, `duo-gamemode` sudoers, `duo-zram-wb-guard.{service,timer}` (+ `timers.target.wants` symlink), `hardware_compat_ledger.json`, all `10` DXVK 2.7.1 v2 DLLs (`arm64ec` + `x32`), and v3 `duosteam.db` (`/mnt/sd/etc/fstab` `LABEL=STORAGE /` untouched, `384 GiB` free).

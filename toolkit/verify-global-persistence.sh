@@ -196,7 +196,7 @@ expected = {
     "vm.stat_interval": "15",
     "vm.min_free_kbytes": "65536",
     "vm.watermark_boost_factor": "0",
-    "vm.watermark_scale_factor": "125",
+    "vm.watermark_scale_factor": "200",
     "vm.swappiness": "60",
     "vm.page-cluster": "0",
 }
