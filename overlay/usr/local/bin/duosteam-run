@@ -18,10 +18,20 @@ _profile_now_ms() {
     fi
 }
 PROFILE_START_MS=""
+PROFILE_DRM_START_MS=""
+PROFILE_DRM_DONE_MS=""
+PROFILE_DRM_SKIPPED="0"
+PROFILE_NATIVE_START_MS=""
+PROFILE_NATIVE_DONE_MS=""
+PROFILE_NATIVE_SKIPPED="0"
 PROFILE_PREFIX_START_MS=""
 PROFILE_PREFIX_DONE_MS=""
+PROFILE_STAGE_START_MS=""
+PROFILE_STAGE_DONE_MS=""
 PROFILE_STEAM_START_MS=""
 PROFILE_STEAM_DONE_MS=""
+PROFILE_GAME_ENTER_START_MS=""
+PROFILE_GAME_ENTER_DONE_MS=""
 PROFILE_EXEC_MS=""
 if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
     PROFILE_START_MS="$(_profile_now_ms)"
@@ -146,6 +156,8 @@ STEAMLESS_ENABLE="0"
 PREWARM_ENABLE="0"
 PREWARM_ONLY="0"
 GAMEMODE_OWNER="self"
+FACE_LAYOUT="global"
+FACE_LAYOUT_SET="0"
 RUNTIME_MODE="auto"
 ACCOUNT_NAME="${DUOSTEAM_ACCOUNT_NAME:-}"
 STEAMID64="${DUOSTEAM_STEAMID64:-}"
@@ -176,6 +188,7 @@ Options:
   --steamless <0|1>         Auto-unpack SteamStub (.bind) via Steamless.CLI.exe (default: 0)
   --a73-pin <0|1>           Pin to Cortex-A73 cores 4-7 + uclamp_min=640 (default: 1)
   --gamemode-owner <mode>   self | caller (default: self; caller avoids double refcount)
+  --face-layout <mode>      global | labels | xbox (default: global; applied when --gamemode-owner self)
   --cache <0|1>             Enable per-game Box64/FEX/DXVK/Mesa cache vault (default: 1)
   --tu-debug <flags>        Turnip TU_DEBUG flags (default: noconform)
   --wayland <0|1>           Use native winewayland.drv (1) or XWayland (0, default)
@@ -220,6 +233,16 @@ while [ $# -gt 0 ]; do
         --steamless)      STEAMLESS_ENABLE="${2:-0}"; shift 2 ;;
         --a73-pin)        A73_PIN="${2:-1}"; shift 2 ;;
         --gamemode-owner) GAMEMODE_OWNER="${2:-self}"; shift 2 ;;
+        --face-layout)
+            case "${2:-global}" in
+                xbox|positional) FACE_LAYOUT="xbox" ;;
+                labels|nintendo|retroid) FACE_LAYOUT="labels" ;;
+                global|default|"") FACE_LAYOUT="global" ;;
+                *) echo "ERROR: Invalid --face-layout '${2:-}' (expected global|labels|xbox)" >&2; exit 2 ;;
+            esac
+            FACE_LAYOUT_SET="1"
+            shift 2
+            ;;
         --cache)          CACHE_ENABLED="${2:-1}"; shift 2 ;;
         --tu-debug)
             _tu_arg="${2:-}"
@@ -667,6 +690,11 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     LEDGER_STEAM_MODE="${lline#SMODE=}"
                 fi
                 ;;
+            FLAYOUT=*)
+                if [ "$FACE_LAYOUT_SET" = "0" ] && [ -n "${lline#FLAYOUT=}" ]; then
+                    FACE_LAYOUT="${lline#FLAYOUT=}"
+                fi
+                ;;
             GPU=*)
                 # Promote DuoSteam UI's legacy zero-initialized default (--gpu dxvk-sarek) to the
                 # ledger's verified backend (e.g. "dxvk" = DXVK 2.7.1 0001..0007) so UI launches
@@ -795,6 +823,14 @@ try:
                 sm = g["steamMode"].strip()
                 if sm in ("auto", "shim", "real", "none"):
                     print("SMODE=" + sm)
+            if "faceButtonLayout" in g and isinstance(g["faceButtonLayout"], str):
+                fl = g["faceButtonLayout"].strip().lower()
+                if fl in ("xbox", "positional"):
+                    print("FLAYOUT=xbox")
+                elif fl in ("labels", "nintendo", "retroid"):
+                    print("FLAYOUT=labels")
+                elif fl in ("global", "default"):
+                    print("FLAYOUT=global")
             tb = g.get("testedBackend") or g.get("gpu")
             if isinstance(tb, str):
                 tb = tb.strip().lower()
@@ -880,7 +916,20 @@ fi
 #   - .bind                         -> SteamStub (steamstub)
 #   - .dsstext / .vmp0 / .vmp1      -> VMProtect (vmprotect)
 #   - .arch/.xcode/.ecode/.sdata + >100 MB PE -> Denuvo Anti-Tamper (denuvo)
-if [ "$BIN_KIND" = "windows-pe" ] && [ -n "$EXE" ] && [ -f "$EXE" ] && command -v python3 >/dev/null 2>&1; then
+# Fast path: skip the PE scan completely whenever STEAM_MODE=real or LEDGER_STEAM_MODE=real is
+# already known (avoids spawning python3 / touching 402 MB DivaMegaMix.exe on microSD).
+if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
+    PROFILE_DRM_START_MS="$(_profile_now_ms)"
+fi
+SKIP_DRM_SCAN="0"
+if [ "$STEAM_MODE" = "real" ]; then
+    SKIP_DRM_SCAN="1"
+elif [ "$LEDGER_STEAM_MODE" = "real" ] && { [ "$STEAM_MODE_EXPLICIT" = "0" ] || [ "$STEAM_MODE" = "auto" ]; }; then
+    SKIP_DRM_SCAN="1"
+fi
+if [ "$SKIP_DRM_SCAN" = "1" ]; then
+    PROFILE_DRM_SKIPPED="1"
+elif [ "$BIN_KIND" = "windows-pe" ] && [ -n "$EXE" ] && [ -f "$EXE" ] && command -v python3 >/dev/null 2>&1; then
     DETECTED_DRM="$(python3 - "$EXE" <<'PY' 2>/dev/null || echo "none"
 import os, struct, sys
 
@@ -925,6 +974,9 @@ except Exception:
     print("none")
 PY
 )"
+fi
+if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
+    PROFILE_DRM_DONE_MS="$(_profile_now_ms)"
 fi
 
 # Auto-escalate DRM-protected Windows PE titles (or ledger steamMode=real) -> official Steam.exe
@@ -1008,6 +1060,19 @@ elif [ "$BIN_KIND" = "linux-x86_64" ]; then
     RUNTIME_KIND="linux-x86_64"
 fi
 
+# Fast path for known RealSteam Windows PE titles (e.g. Denuvo/VMProtect/SteamStub):
+# RealSteam DRM titles never run on Tier-1 native ARM64 engines, so skip the 14 sequential
+# native engine Python detectors (including zipfile.ZipFile() on 402 MB EXEs) unless an
+# explicit --runtime native-* override was requested (~1.0-1.5 s saved per launch!).
+if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
+    PROFILE_NATIVE_START_MS="$(_profile_now_ms)"
+fi
+SKIP_NATIVE_AUTODETECT="0"
+if [ "$STEAM_MODE" = "real" ] && [ "$RUNTIME_MODE" = "auto" ] && [ "$BIN_KIND" = "windows-pe" ]; then
+    SKIP_NATIVE_AUTODETECT="1"
+    PROFILE_NATIVE_SKIPPED="1"
+fi
+
 # Generalizable Native ARM64 Godot 3.x / Godot 4.x Auto-Detection
 # Strict GDPC header ver_major discrimination (standalone *.pck AND embedded PE footer GDPC):
 #   - ver_major == 3 (fmt 0..1, ver_min <= 7) -> native-arm64-godot3 (Brotato, Godot 3.x)
@@ -1020,6 +1085,61 @@ GODOT3_PCK=""
 GODOT3_HAS_STEAM="0"
 GODOT4_PCK=""
 GODOT4_HAS_STEAM="0"
+JVM_MAIN_CLASS=""
+JVM_CLASSPATH=""
+JVM_VM_ARGS=()
+ARM64_NWJS_DIR="${DUOSTEAM_ARM64_NWJS_DIR:-/opt/duosteam/arm64-nwjs}"
+ARM64_NWJS_BIN="${ARM64_NWJS_DIR}/nw"
+ARM64_NWJS_STAGER="${ARM64_NWJS_DIR}/duosteam-nwjs-stage.py"
+NWJS_GAME_DIR=""
+NWJS_STAGE_DIR=""
+NWJS_USER_DATA_DIR=""
+ARM64_LOVE2D_DIR="${DUOSTEAM_ARM64_LOVE2D_DIR:-/opt/duosteam/arm64-love2d}"
+ARM64_LOVE2D_LUASTEAM="${ARM64_LOVE2D_DIR}/luasteam.so"
+ARM64_LOVE2D_BIN=""
+LOVE2D_TARGET=""
+ARM64_FNA_DIR="${DUOSTEAM_ARM64_FNA_DIR:-/opt/duosteam/arm64-fna-mono}"
+ARM64_FNA_LIB="${ARM64_FNA_DIR}/lib/libFNA3D.so.0"
+MONO_ARM64_BIN=""
+ARM64_RENPY_DIR="${DUOSTEAM_ARM64_RENPY_DIR:-/opt/duosteam/arm64-renpy}"
+ARM64_RENPY_BIN="${ARM64_RENPY_DIR}/renpy.sh"
+RENPY_GAME_DIR=""
+ARM64_ELECTRON_DIR="${DUOSTEAM_ARM64_ELECTRON_DIR:-/opt/duosteam/arm64-electron}"
+ARM64_ELECTRON_BIN="${ARM64_ELECTRON_DIR}/electron"
+ELECTRON_APP_TARGET=""
+ELECTRON_USER_DATA_DIR=""
+ARM64_HASHLINK_DIR="${DUOSTEAM_ARM64_HASHLINK_DIR:-/opt/duosteam/arm64-hashlink}"
+ARM64_HASHLINK_BIN="${ARM64_HASHLINK_DIR}/hl"
+HASHLINK_BOOT=""
+ARM64_EASYRPG_DIR="${DUOSTEAM_ARM64_EASYRPG_DIR:-/opt/duosteam/arm64-easyrpg}"
+ARM64_EASYRPG_BIN=""
+EASYRPG_GAME_DIR=""
+ARM64_SCUMMVM_DIR="${DUOSTEAM_ARM64_SCUMMVM_DIR:-/opt/duosteam/arm64-scummvm}"
+ARM64_SCUMMVM_BIN=""
+SCUMMVM_GAME_DIR=""
+SCUMMVM_GAME_ID=""
+ARM64_AGS_DIR="${DUOSTEAM_ARM64_AGS_DIR:-/opt/duosteam/arm64-ags}"
+ARM64_AGS_BIN=""
+AGS_GAME_TARGET=""
+ARM64_OPENMW_DIR="${DUOSTEAM_ARM64_OPENMW_DIR:-/opt/duosteam/arm64-openmw}"
+ARM64_OPENMW_BIN=""
+OPENMW_GAME_DIR=""
+OPENMW_DATA_FILES_DIR=""
+OPENMW_CONFIG_DIR=""
+OPENMW_USER_DATA_DIR=""
+ARM64_DEVILUTIONX_DIR="${DUOSTEAM_ARM64_DEVILUTIONX_DIR:-/opt/duosteam/arm64-devilutionx}"
+ARM64_DEVILUTIONX_BIN=""
+DEVILUTIONX_GAME_DIR=""
+DEVILUTIONX_SAVE_DIR=""
+DEVILUTIONX_CONFIG_DIR=""
+DEVILUTIONX_HELLFIRE="0"
+ARM64_GZDOOM_DIR="${DUOSTEAM_ARM64_GZDOOM_DIR:-/opt/duosteam/arm64-gzdoom}"
+ARM64_GZDOOM_BIN=""
+GZDOOM_GAME_DIR=""
+GZDOOM_IWAD=""
+GZDOOM_CONFIG_DIR=""
+GZDOOM_SAVE_DIR=""
+if [ "$SKIP_NATIVE_AUTODETECT" != "1" ]; then
 if { [ "$RUNTIME_MODE" = "auto" ] || [ "$RUNTIME_MODE" = "native-godot3" ] || [ "$RUNTIME_MODE" = "native-godot4" ]; } && \
    [ "$PREWARM_ONLY" != "1" ] && \
    { [ -x "$ARM64_GODOT3_BIN" ] || [ -x "$ARM64_GODOT4_BIN" ]; } && \
@@ -2418,6 +2538,10 @@ PY
         GZDOOM_SAVE_DIR="${HOME_DIR}/.local/share/duosteam/gzdoom/${GAME_KEY}"
     fi
 fi
+fi
+if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
+    PROFILE_NATIVE_DONE_MS="$(_profile_now_ms)"
+fi
 
 # Generalizable Zero-CEF 3DMark Choros IPC Auto-Detection
 # Drives authentic 3DMark DX11 workloads (Ice Storm, Cloud Gate, Sky Diver, Fire Strike) directly
@@ -2988,29 +3112,43 @@ else
     elif [ "$LEDGER_DXVK_DISABLE_MSAA" = "0" ]; then
         LEDGER_DXVK_CONFIG="d3d11.disableMsaa = False${LEDGER_DXVK_CONFIG:+; ${LEDGER_DXVK_CONFIG}}"
     fi
+    merge_dxvk_config() {
+        local -a order=()
+        local -a segs=()
+        local -A vals=()
+        local chunk seg k v out=""
+        for chunk in "$@"; do
+            IFS=';' read -ra segs <<< "$chunk"
+            for seg in "${segs[@]}"; do
+                seg="${seg#"${seg%%[![:space:]]*}"}"
+                seg="${seg%"${seg##*[![:space:]]}"}"
+                [[ -z "$seg" || "$seg" != *=* ]] && continue
+                k="${seg%%=*}"
+                v="${seg#*=}"
+                k="${k#"${k%%[![:space:]]*}"}"
+                k="${k%"${k##*[![:space:]]}"}"
+                v="${v#"${v%%[![:space:]]*}"}"
+                v="${v%"${v##*[![:space:]]}"}"
+                [ -z "$k" ] && continue
+                if [ -z "${vals[$k]+x}" ]; then
+                    order+=("$k")
+                fi
+                vals["$k"]="$v"
+            done
+        done
+        for k in "${order[@]}"; do
+            if [ -n "$out" ]; then
+                out="${out}; ${k} = ${vals[$k]}"
+            else
+                out="${k} = ${vals[$k]}"
+            fi
+        done
+        printf '%s' "$out"
+    }
     if [ -n "$LEDGER_DXVK_CONFIG" ]; then
-        # Deduplicate conflicting DXVK_CONFIG keys cleanly so ledger overrides (e.g.
-        # d3d9.maxFrameLatency = 3, d3d9.maxFrameRate = 60) replace base defaults without duplicates.
-        RENV["DXVK_CONFIG"]="$(python3 - "${RENV[DXVK_CONFIG]}" "$LEDGER_DXVK_CONFIG" <<'PY' 2>/dev/null || printf '%s; %s' "${RENV[DXVK_CONFIG]}" "$LEDGER_DXVK_CONFIG"
-import sys
-order = []
-vals = {}
-for chunk in sys.argv[1:]:
-    for seg in chunk.split(";"):
-        seg = seg.strip()
-        if not seg or "=" not in seg:
-            continue
-        k, v = seg.split("=", 1)
-        k = k.strip()
-        v = v.strip()
-        if not k:
-            continue
-        if k not in vals:
-            order.append(k)
-        vals[k] = v
-print("; ".join(f"{k} = {vals[k]}" for k in order))
-PY
-)"
+        # Deduplicate conflicting DXVK_CONFIG keys in pure bash (<1 ms, zero python3 fork) so ledger
+        # overrides (e.g. d3d9.maxFrameLatency = 3, d3d9.maxFrameRate = 60) replace base defaults cleanly.
+        RENV["DXVK_CONFIG"]="$(merge_dxvk_config "${RENV[DXVK_CONFIG]}" "$LEDGER_DXVK_CONFIG")"
     fi
     if [ "$RUNTIME_KIND" = "wine-pe" ] && [ "$WAYLAND_MODE" = "1" ] && [ -n "$RENDER_SCALE" ]; then
         RENV["WINE_WAYLAND_RENDER_SCALE"]="$RENDER_SCALE"
@@ -3140,11 +3278,19 @@ PY
         RENV["FEX_EXTENDEDVOLATILEMETADATA"]="$EFF_EVMD"
     fi
 
-    # Cache configuration (P6C: per-game Mesa & DXVK caches; stripped phantom FEX_DISKCACHE)
+    # Cache configuration (P6C: per-game Mesa & DXVK caches; FEX_DISKCACHE intentionally kept OFF
+    # per EXP-19 & Wave 11 Pillar 2 A/B: -9.6%..-32.5% FPS / 3.4x jitter regression from relocatable PIC JIT).
+    # Note: DXVK 2.7.1 (--gpu dxvk) removed .dxvk-cache upstream and persists pipelines via Mesa Turnip's
+    # MESA_SHADER_CACHE_DIR (mesa_shader_cache_sf); legacy dxvk-sarek (1.10.x) still reads DXVK_STATE_CACHE_PATH
+    # via Win32 _wfopen, so prefixing Z: guarantees Unix path resolution even when STEAM_MODE=real rebases CWD onto C:.
     if [ "$CACHE_ENABLED" = "1" ]; then
         RENV["MESA_SHADER_CACHE_DIR"]="$MESA_CACHE"
         RENV["DXVK_STATE_CACHE"]="1"
-        RENV["DXVK_STATE_CACHE_PATH"]="$DXVK_CACHE"
+        if [[ "$DXVK_CACHE" == /* ]]; then
+            RENV["DXVK_STATE_CACHE_PATH"]="Z:${DXVK_CACHE}"
+        else
+            RENV["DXVK_STATE_CACHE_PATH"]="$DXVK_CACHE"
+        fi
         RENV["BOX64_DYNACACHE"]="1"
         RENV["BOX64_DYNACACHE_FOLDER"]="$BOX64_CACHE"
         RENV["BOX64_DYNACACHE_LIMIT"]="1024"
@@ -3291,24 +3437,7 @@ if [ "$EFF_FPS_CAP" = "40" ]; then
             RENV["MESA_VK_WSI_PRESENT_MODE"]="mailbox"
         fi
         if [ -n "${RENV[DXVK_CONFIG]:-}" ]; then
-            RENV["DXVK_CONFIG"]="$(python3 - "${RENV[DXVK_CONFIG]}" "dxgi.syncInterval = 0; dxgi.tearFree = True; d3d9.presentInterval = 0" <<'PY' 2>/dev/null || printf '%s; dxgi.syncInterval = 0; dxgi.tearFree = True; d3d9.presentInterval = 0' "${RENV[DXVK_CONFIG]}"
-import sys
-order = []
-vals = {}
-for chunk in sys.argv[1:]:
-    for seg in chunk.split(";"):
-        seg = seg.strip()
-        if not seg or "=" not in seg:
-            continue
-        k, v = seg.split("=", 1)
-        k, v = k.strip(), v.strip()
-        if k:
-            if k not in vals:
-                order.append(k)
-            vals[k] = v
-print("; ".join(f"{k} = {vals[k]}" for k in order))
-PY
-)"
+            RENV["DXVK_CONFIG"]="$(merge_dxvk_config "${RENV[DXVK_CONFIG]}" "dxgi.syncInterval = 0; dxgi.tearFree = True; d3d9.presentInterval = 0")"
         fi
     fi
 else
@@ -3791,14 +3920,14 @@ emit_dry_run_json() {
     python3 - "$VERSION" "$PREFIX" "$BOX64_CACHE" "$FEX_CACHE" "$DXVK_CACHE" "$MESA_CACHE" \
         "$CPU_MODE" "$GPU_MODE" "$RES_MODE" "$WINDOW_MODE" "$FPS_CAP" "$STEAM_MODE" "$A73_PIN" \
         "$BIN_KIND" "$RUNTIME_KIND" "$STATE_FILE" "$WORKDIR" "$APPID" "$GAME_KEY" "$EXE" "$STEAMLESS_ENABLE" \
-        "$GAMEMODE_OWNER" "$WAYLAND_MODE" "$RENDER_SCALE" "$NTSYNC_READY" "$DETECTED_DRM" "$fr_csv" "$DRS_ENABLE" -- "${CMD[@]}" <<'PY'
+        "$GAMEMODE_OWNER" "$WAYLAND_MODE" "$RENDER_SCALE" "$NTSYNC_READY" "$DETECTED_DRM" "$fr_csv" "$DRS_ENABLE" "$FACE_LAYOUT" -- "${CMD[@]}" <<'PY'
 import json, os, sys
 args = sys.argv[1:]
 sep = args.index("--")
 meta = args[:sep]
 cmd = args[sep+1:]
 (ver, prefix, box64_c, fex_c, dxvk_c, mesa_c, cpu, gpu, res, wmode, fps, steam, a73,
- bkind, rkind, sfile, wdir, appid, gkey, exe, steamless, gm_owner, wayland, rscale, ntsync, drm, fr_csv, drs) = meta
+ bkind, rkind, sfile, wdir, appid, gkey, exe, steamless, gm_owner, wayland, rscale, ntsync, drm, fr_csv, drs, face_layout) = meta
 env_keys = json.loads(os.environ.get("_DUOSTEAM_RENV_JSON", "{}"))
 out = {
     "version": ver,
@@ -3817,6 +3946,7 @@ out = {
     "ntsyncReady": ntsync == "1",
     "fps": int(fps) if fps.isdigit() else 0,
     "drs": drs == "1",
+    "faceLayout": face_layout,
     "steamMode": steam,
     "detectedDrm": drm,
     "steamless": steamless == "1",
@@ -4078,6 +4208,10 @@ manage_steam_shim() {
                  \( -name "drive_c" -o -name ".DepotDownloader" -o -name "steam_settings" \) -prune -o \
                  -type f -iname "steam_api.dll" -print0 2>/dev/null)
 
+        if [ "${#shimmed_origs[@]}" -gt 0 ]; then
+            : > "$WORKDIR/.duosteam-shimmed" 2>/dev/null || true
+        fi
+
         # Auto-generate steam_settings/steam_interfaces.txt for legacy Steamworks SDK (<1.37,
         # lacking SteamInternal_CreateInterface) so gbe_fork never pops a fatal interface dialog.
         if [ "${#shimmed_origs[@]}" -gt 0 ] && command -v python3 >/dev/null 2>&1; then
@@ -4234,13 +4368,19 @@ EOF
         fi
     else
         # Reversible restore! Switching back to real/none cleanly restores .duosteam.orig DLLs!
-        local orig
-        while IFS= read -r -d '' orig; do
-            local target="${orig%.duosteam.orig}"
-            mv -f "$orig" "$target" 2>/dev/null || true
-        done < <(find "$WORKDIR" -maxdepth 8 \
-                 \( -name "drive_c" -o -name ".DepotDownloader" -o -name "steam_settings" \) -prune -o \
-                 -type f -name "*.duosteam.orig" -print0 2>/dev/null)
+        # Fast path (<1 ms): skip depth-8 microSD `find` walk when this game was never shimmed.
+        if [ -f "$WORKDIR/.duosteam-shimmed" ] || [ -d "$WORKDIR/steam_settings" ] || \
+           [ -f "$WORKDIR/steam_api64.dll.duosteam.orig" ] || [ -f "$WORKDIR/steam_api.dll.duosteam.orig" ] || \
+           [ -f "$exe_dir/steam_api64.dll.duosteam.orig" ] || [ -f "$exe_dir/steam_api.dll.duosteam.orig" ]; then
+            local orig
+            while IFS= read -r -d '' orig; do
+                local target="${orig%.duosteam.orig}"
+                mv -f "$orig" "$target" 2>/dev/null || true
+            done < <(find "$WORKDIR" -maxdepth 8 \
+                     \( -name "drive_c" -o -name ".DepotDownloader" -o -name "steam_settings" \) -prune -o \
+                     -type f -name "*.duosteam.orig" -print0 2>/dev/null)
+            rm -f "$WORKDIR/.duosteam-shimmed" 2>/dev/null || true
+        fi
 
         if [ "$STEAM_MODE" = "real" ] && [ -f "${EXE}.steamless.orig" ]; then
             mv -f "${EXE}.steamless.orig" "$EXE" 2>/dev/null || true
@@ -4450,24 +4590,25 @@ if [ "$STEAM_MODE" = "real" ] && [ "$BIN_KIND" = "windows-pe" ] && [ -x /usr/loc
         if [ -d "$EXE_PARENT_DIR" ] && [ ! -f "$EXE_PARENT_DIR/steam_appid.txt" ]; then
             printf '%s\n' "$APPID" > "$EXE_PARENT_DIR/steam_appid.txt" 2>/dev/null || true
         fi
+        if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
+            PROFILE_STAGE_START_MS="$(_profile_now_ms)"
+        fi
         STAGED_DIR="$(/usr/local/libexec/duosteam-real-ctl stage-app \
             --prefix "$PREFIX" --appid "$APPID" --workdir "$WORKDIR" --print-staged-dir 2>/dev/null || true)"
+        if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
+            PROFILE_STAGE_DONE_MS="$(_profile_now_ms)"
+        fi
         # Rebase CMD's EXE path & CWD into the symlinked steamapps/common/<installdir> path so SteamStub v3.1
         # validates the binary inside Valve's official Steam library tree (zero bytes copied/mutated!).
         if [ -n "$STAGED_DIR" ] && [ -d "$STAGED_DIR" ] && [ -n "$EXE" ]; then
-            REL_EXE="$(python3 - "$WORKDIR" "$EXE" <<'PY' 2>/dev/null || true
-import os, sys
-w = os.path.realpath(sys.argv[1])
-e = os.path.realpath(sys.argv[2])
-try:
-    rel = os.path.relpath(e, w)
-    if not rel.startswith(".."):
-        print(rel)
-except Exception:
-    pass
-PY
-)"
-            if [ -n "$REL_EXE" ] && [ -f "$STAGED_DIR/$REL_EXE" ]; then
+            REL_EXE=""
+            _wdir_clean="${WORKDIR%/}"
+            if [[ "$EXE" == "${_wdir_clean}"/* ]]; then
+                REL_EXE="${EXE#"${_wdir_clean}"/}"
+            else
+                REL_EXE="$(realpath --relative-to="$WORKDIR" "$EXE" 2>/dev/null || true)"
+            fi
+            if [ -n "$REL_EXE" ] && [[ "$REL_EXE" != ..* ]] && [ -f "$STAGED_DIR/$REL_EXE" ]; then
                 STAGED_EXE="$STAGED_DIR/$REL_EXE"
                 for ci in "${!CMD[@]}"; do
                     if [ "${CMD[$ci]}" = "$EXE" ]; then
@@ -4753,9 +4894,13 @@ PY
 fi
 
 if [ "$A73_PIN" = "1" ] && [ "$GAMEMODE_OWNER" = "self" ] && [ -x "$GAMEMODE_HELPER" ]; then
+    GM_ON_ARGS=(on)
+    if [ "$FACE_LAYOUT" = "labels" ] || [ "$FACE_LAYOUT" = "xbox" ]; then
+        GM_ON_ARGS+=("$FACE_LAYOUT")
+    fi
     if [ "$(id -u)" -eq 0 ]; then
-        "$GAMEMODE_HELPER" on >/dev/null 2>&1 && BOOSTED=1 || true
-    elif sudo -n "$GAMEMODE_HELPER" on >/dev/null 2>&1; then
+        "$GAMEMODE_HELPER" "${GM_ON_ARGS[@]}" >/dev/null 2>&1 && BOOSTED=1 || true
+    elif sudo -n "$GAMEMODE_HELPER" "${GM_ON_ARGS[@]}" >/dev/null 2>&1; then
         BOOSTED=1
     fi
 fi
@@ -4817,7 +4962,13 @@ fi
 # Promote non-NTSync steam-real-prefix wineserver onto BIG A73 4-7, prune idle CrRendererMain,
 # and pause CrGpuMain while the game runs (guaranteed SIGCONT + demote in cleanup() trap!).
 if [ "$STEAM_MODE" = "real" ] && [ "$BIN_KIND" = "windows-pe" ] && [ -x /usr/local/libexec/duosteam-real-ctl ]; then
+    if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
+        PROFILE_GAME_ENTER_START_MS="$(_profile_now_ms)"
+    fi
     /usr/local/libexec/duosteam-real-ctl game-enter --prefix "$PREFIX" >/dev/null 2>&1 || true
+    if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
+        PROFILE_GAME_ENTER_DONE_MS="$(_profile_now_ms)"
+    fi
 fi
 
 # Launch child process in its own session / process group (setsid) from WORKDIR!
@@ -4830,20 +4981,58 @@ elif [ -d "$WORKDIR" ]; then
 fi
 if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
     PROFILE_EXEC_MS="$(_profile_now_ms)"
+fi
+if command -v setsid >/dev/null 2>&1; then
+    setsid "${CMD[@]}" &
+else
+    "${CMD[@]}" &
+fi
+CHILD_PID=$!
+
+if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
     LOAD_PROFILE_FILE="${DUOSTEAM_LOAD_PROFILE_FILE:-${RUNTIME_DIR}/duosteam-load-profile.json}"
     mkdir -p "$(dirname "$LOAD_PROFILE_FILE")" 2>/dev/null || true
     python3 - "$LOAD_PROFILE_FILE" "$APPID" "$GAME_KEY" "$RUNTIME_KIND" "$GPU_MODE" "$STEAM_MODE" "$DRS_ENABLE" \
-        "${PROFILE_START_MS:-0}" "${PROFILE_PREFIX_START_MS:-0}" "${PROFILE_PREFIX_DONE_MS:-0}" \
-        "${PROFILE_STEAM_START_MS:-0}" "${PROFILE_STEAM_DONE_MS:-0}" "${PROFILE_EXEC_MS:-0}" <<'PY' 2>/dev/null || true
+        "${PROFILE_START_MS:-0}" \
+        "${PROFILE_DRM_START_MS:-0}" "${PROFILE_DRM_DONE_MS:-0}" "${PROFILE_DRM_SKIPPED:-0}" \
+        "${PROFILE_NATIVE_START_MS:-0}" "${PROFILE_NATIVE_DONE_MS:-0}" "${PROFILE_NATIVE_SKIPPED:-0}" \
+        "${PROFILE_PREFIX_START_MS:-0}" "${PROFILE_PREFIX_DONE_MS:-0}" \
+        "${PROFILE_STAGE_START_MS:-0}" "${PROFILE_STAGE_DONE_MS:-0}" \
+        "${PROFILE_STEAM_START_MS:-0}" "${PROFILE_STEAM_DONE_MS:-0}" \
+        "${PROFILE_GAME_ENTER_START_MS:-0}" "${PROFILE_GAME_ENTER_DONE_MS:-0}" \
+        "${PROFILE_EXEC_MS:-0}" "${RUNTIME_DIR}/duosteam-real-ready.json" <<'PY' 2>/dev/null || true
 import json, os, sys
 (out_path, appid, gkey, rkind, gpu, smode, drs,
- t_start, t_pfx_s, t_pfx_e, t_stm_s, t_stm_e, t_exec) = sys.argv[1:]
+ t_start,
+ t_drm_s, t_drm_e, drm_skip,
+ t_nat_s, t_nat_e, nat_skip,
+ t_pfx_s, t_pfx_e,
+ t_stg_s, t_stg_e,
+ t_stm_s, t_stm_e,
+ t_ge_s, t_ge_e,
+ t_exec, ready_stamp_path) = sys.argv[1:]
 def to_int(s):
     return int(s) if s.isdigit() else 0
+def dur(a, b):
+    return max(0, b - a) if a > 0 and b >= a else 0
 ts = to_int(t_start)
+ds, de = to_int(t_drm_s), to_int(t_drm_e)
+ns, ne = to_int(t_nat_s), to_int(t_nat_e)
 ps, pe = to_int(t_pfx_s), to_int(t_pfx_e)
+gs, ge = to_int(t_stg_s), to_int(t_stg_e)
 ss, se = to_int(t_stm_s), to_int(t_stm_e)
+es, ee = to_int(t_ge_s), to_int(t_ge_e)
 ex = to_int(t_exec)
+steam_fast_path = None
+steam_lock_wait_ms = None
+if smode == "real" and ready_stamp_path and os.path.isfile(ready_stamp_path):
+    try:
+        st = json.load(open(ready_stamp_path, "r", encoding="utf-8"))
+        if isinstance(st, dict):
+            steam_fast_path = st.get("fastPath")
+            steam_lock_wait_ms = st.get("waitedForLockMs")
+    except Exception:
+        pass
 data = {
     "appid": int(appid) if appid.isdigit() else 0,
     "gameKey": gkey,
@@ -4851,18 +5040,34 @@ data = {
     "gpu": gpu,
     "steamMode": smode,
     "drs": drs == "1",
+    "drmScanSkipped": drm_skip == "1",
+    "nativeDetectSkipped": nat_skip == "1",
+    "steamFastPath": steam_fast_path,
+    "steamLockWaitMs": steam_lock_wait_ms,
     "timestampsMs": {
         "start": ts,
+        "drmScanStart": ds if ds > 0 else None,
+        "drmScanDone": de if de > 0 else None,
+        "nativeDetectStart": ns if ns > 0 else None,
+        "nativeDetectDone": ne if ne > 0 else None,
         "prefixStart": ps,
         "prefixDone": pe,
+        "stageAppStart": gs if gs > 0 else None,
+        "stageAppDone": ge if ge > 0 else None,
         "steamReadyStart": ss if ss > 0 else None,
         "steamReadyDone": se if se > 0 else None,
+        "gameEnterStart": es if es > 0 else None,
+        "gameEnterDone": ee if ee > 0 else None,
         "exec": ex,
     },
     "durationsMs": {
-        "prefix": max(0, pe - ps) if ps > 0 and pe >= ps else 0,
-        "steamReady": max(0, se - ss) if ss > 0 and se >= ss else 0,
-        "totalToExec": max(0, ex - ts) if ts > 0 and ex >= ts else 0,
+        "drmScan": dur(ds, de),
+        "nativeDetect": dur(ns, ne),
+        "prefix": dur(ps, pe),
+        "stageApp": dur(gs, ge),
+        "steamReady": dur(ss, se),
+        "gameEnter": dur(es, ee),
+        "totalToExec": dur(ts, ex),
     },
 }
 tmp = out_path + ".tmp"
@@ -4871,12 +5076,6 @@ with open(tmp, "w", encoding="utf-8") as f:
 os.replace(tmp, out_path)
 PY
 fi
-if command -v setsid >/dev/null 2>&1; then
-    setsid "${CMD[@]}" &
-else
-    "${CMD[@]}" &
-fi
-CHILD_PID=$!
 
 # SM6125 Frontier Hunt F4-S2C: Zero-poll A53 offload!
 # wineserver is already pinned to A53 0-3 at launch above, and libduo_winetopo.so
