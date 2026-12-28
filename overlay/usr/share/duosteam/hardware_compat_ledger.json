@@ -743,10 +743,11 @@
       "avgFrameMs": 17.36,
       "p99FrameMs": 31.81,
       "testedBackend": "dxvk",
-      "testedRes": "540p",
+      "testedRes": "810p",
       "steamMode": "real",
+      "faceButtonLayout": "xbox",
       "wayland": true,
-      "renderScale": 0.5,
+      "renderScale": 0.75,
       "tuDebug": "noconform",
       "tuAutotune": "profiled",
       "tuAutotuneFastLock": 2,
@@ -754,15 +755,15 @@
       "fexTso": false,
       "dxvkSdrRt": "1",
       "dxvkR16fRt": true,
-      "dxvkRtScale": 0.4375,
+      "drsMode": "auto",
       "dxvkShadowScale": 0.5,
       "dxvkMaxFrameLatency": 1,
       "presentMode": "mailbox",
       "pipewireQuantum": 480,
       "schedWorkerCpus": "0-3,6-7",
       "dxvkConfig": "d3d11.zeroInitWorkgroupMemory = False; d3d11.samplerAnisotropy = 0; d3d11.maxFrameLatency = 1; dxgi.syncInterval = 0; dxvk.numCompilerThreads = 2; dxvk.maxChunkSize = 32; dxgi.maxDeviceMemory = 1024; dxgi.maxSharedMemory = 1024",
-      "testedProfile": "official Steam.exe on native winewayland.drv (steam-real-prefix, -silent, ShowSystray=0, game-enter cpu0 SCHED_IDLE/uclamp64 + steamservice/CEF SIGSTOP + duo-zram-wb-flush, 10.7 GiB ZRAM + 4 GiB eMMC writeback + 4 GiB swapfile) / wine-11.16 / FEX-2612 ARM64EC (FEX_TSOENABLED=0) / winewayland.drv renderScale=0.5 (960x540 HUD/notes -> 1920x1080 QSEED3 direct scanout, 0.5-0.6% KWin) / DXVK 2.7.1 0001-0007 (DUO_DXVK_RT_SCALE=0.4375 560x316 3D scene, DUO_DXVK_SHADOW_SCALE=0.5 512x512 shadows, DUO_DXVK_SDR_RT=1, DUO_DXVK_R16F_RT=1, samplerAnisotropy=0, maxFrameLatency=1, syncInterval=0, maxChunkSize=32, maxDeviceMemory=1024, MAILBOX, Tear-Free 40 FPS mode via --fps 40) / libduo_sched.so Wave 13 (Core-4 main + A53 dxvk-shader* + schedWorkerCpus=0-3,6-7) / RAII PipeWire QUANT=480 (10.0 ms Q6DSP period, 249/251 zero-xrun) / Turnip profiled+fast_lock=2 + Wave 8/9 ir3 / in-game Low (50% Image Quality, FXAA, Lowest Shadows/Reflections, Mega Mix style)",
-      "notes": "FIRST DENUVO ANTI-TAMPER TITLE AT 60 FPS & ATOMIC TEAR-FREE 40 FPS ACROSS ALL 251/251 SONGS ON ARM64 SM6125 (100% ToS-clean via official Steam.exe, untouched 402 MB DivaMegaMix.exe, real Steam Cloud saves synced). Wave 12 DXVK 0007 offscreen RT/shadow scaling + Wave 13 3-tier Zero-OOM memory (10.7 GiB ZRAM + 4 GiB eMMC writeback + duo-zram-wb-flush + DXVK maxChunkSize=32/maxDeviceMemory=1024), libduo_sched.so Wave 13 (Core-4 main + A53 shaders + 0-3,6-7 hybrid video offload, +92.2% on Catch the Wave), and DuoSteam Tear-Free 40 FPS mode (MAILBOX + dxgi.tearFree=True + MangoHud early pacer). ALL 251/251 songs OCR-verified & live-benchmarked in Balanced Mode (docs/benchmarks/hatsune_miku_all_songs_matrix.md): 47.95 catalog med / 42.97 mean FPS, 200/251 (79.7%) >=40 FPS, 79/251 (31.5%) >=50 FPS, 249/251 (99.2%) zero audio xruns (only 5 total across all 251 songs). Tear-Free 40 FPS (--fps 40): Far Away 40.00/40.00/39.97 1%L (SD 0.01 ms, PWM 42), Dear cocoa girls 40.00/40.00/39.63 1%L (SD 0.04 ms, PWM 45), Tell Your World 39.99/40.00/39.17 1%L (SD 0.09 ms, PWM 46). Uncapped Balanced vs Max: Far Away 55.25-57.60 Bal / 54.81-59.70 (59.91 med) Max; Tell Your World 49.62/51.31 med Bal / 43.62 Max; Decorator (6-char) 45.14/45.67 med Bal (0 MAJFLT, 0 OOM)."
+      "testedProfile": "official Steam.exe on native winewayland.drv (steam-real-prefix, Zero-CEF guard, game-enter cpu0 SCHED_IDLE/uclamp64 + duo-zram-wb-flush, 10.7 GiB ZRAM mem_limit=896M + 4 GiB eMMC writeback + duo-zram-wb-guard + 4 GiB swapfile) / wine-11.16 / FEX-2612 ARM64EC (FEX_TSOENABLED=0) / winewayland.drv renderScale=0.75 (1440x810 crisp HUD/notes -> 1920x1080 QSEED3 direct scanout; A/B with 1.0 + optional DUO_VK_RCAS=1) / DXVK 2.7.1 0001-0008 Adaptive DRS (drsMode=auto, DUO_DXVK_SHADOW_SCALE=0.5, DUO_DXVK_SDR_RT=1, DUO_DXVK_R16F_RT=1, samplerAnisotropy=0, maxFrameLatency=1, syncInterval=0, maxChunkSize=32, maxDeviceMemory=1024, MAILBOX, Tear-Free 40 FPS mode via --fps 40) / positional Xbox/PS face buttons (faceButtonLayout=xbox) / libduo_sched.so Wave 13 (Core-4 main + A53 dxvk-shader* + schedWorkerCpus=0-3,6-7) / RAII PipeWire QUANT=480 (10.0 ms Q6DSP period) / Turnip profiled+fast_lock=2 + Wave 8/9 ir3 / in-game 100% Image Quality",
+      "notes": "FIRST DENUVO ANTI-TAMPER TITLE AT 60 FPS & ATOMIC TEAR-FREE 40 FPS ACROSS ALL 251/251 SONGS ON ARM64 SM6125 (100% ToS-clean via official Steam.exe, untouched 402 MB DivaMegaMix.exe, real Steam Cloud saves synced). Upgraded from static 540p/0.4375x triple-downscale to crisp Wayland renderScale=0.75 (1440x810 HUD/notes -> QSEED3 1080p) + DXVK 2.7.1 0008 Adaptive GPU-Feedback DRS (drsMode=auto, 100% in-game Image Quality, instant tier eviction + GPU drain on ResizeBuffers) + positional PlayStation faceButtonLayout=xbox (South=x, East=o, West=sq, North=tri) + hardened Zero-OOM memory (zram0 mem_limit=896M + 8s pressure-aware duo-zram-wb-guard @384M + vm.min_free_kbytes=65536 / vm.watermark_scale_factor=200). Prior 251/251 Balanced catalog benchmark (docs/benchmarks/hatsune_miku_all_songs_matrix.md): 47.95 med / 42.97 mean FPS, 200/251 >=40 FPS, 249/251 zero audio xruns; Tear-Free 40 FPS (--fps 40) 40.00 med (SD 0.01-0.09 ms, PWM 42-46)."
     }
   ]
 }

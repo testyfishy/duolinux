@@ -16,10 +16,12 @@ Adds a zero-stall, closed-loop GPU-time feedback DRS controller
 - Discrete scale ladder {0.50, 0.625, 0.75, 0.875, 1.00} (plus 0.375 if min_scale < 0.50)
 - Zero-stall GPU busy measurement via DxvkSubmissionQueue::gpuIdleTicks() +
   steady_clock Present delta with EWMA smoothing and asymmetric hysteresis
-- Per-texture tier image cache with 180-frame idle eviction, dynamic RTV/DSV/SRV
-  view refresh, and automatic pin-to-1.0f fallback on Map, UpdateSubresource,
-  InitData, staging copy, mismatched CopyResource/ResolveSubresource, or
-  mismatched framebuffer attachments.
+- UMA-friendly tier cache: retains at most active + 1 previous tier during ramps,
+  evicts idle cached tiers after 90 frames (30-frame cadence), immediately evicts
+  all inactive tiers and drains in-flight CS/GPU references in D3D11SwapChain::ChangeProperties
+  on swapchain resize/format change, dynamic RTV/DSV/SRV view refresh, and automatic
+  pin-to-1.0f fallback on Map, UpdateSubresource, InitData, staging copy, mismatched
+  CopyResource/ResolveSubresource, or mismatched framebuffer attachments.
 
 diff --git a/src/d3d11/d3d11_context.cpp b/src/d3d11/d3d11_context.cpp
 index f34c887..0ff0d0b 100644
@@ -430,10 +432,10 @@ index 1b4f8a9..7a16b0b 100644
              D3D11CommonShader*      pShaderModule,
 diff --git a/src/d3d11/d3d11_duo_drs.cpp b/src/d3d11/d3d11_duo_drs.cpp
 new file mode 100644
-index 0000000..4340a57
+index 0000000..06fb885
 --- /dev/null
 +++ b/src/d3d11/d3d11_duo_drs.cpp
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,278 @@
 +#include <algorithm>
 +#include <cmath>
 +#include <string>
@@ -552,9 +554,41 @@ index 0000000..4340a57
 +  }
 +
 +
++  void DxvkDrsController::OnSwapChainResize() {
++    if (!m_enabled)
++      return;
++
++    size_t evictedImages = 0u;
++    size_t trackedCount = 0u;
++    {
++      std::lock_guard<dxvk::mutex> lock(m_mutex);
++      trackedCount = m_textures.size();
++      for (D3D11CommonTexture* tex : m_textures)
++        evictedImages += tex->EvictInactiveDrsTiers();
++    }
++
++    m_resetRequested.store(true, std::memory_order_release);
++
++    if (m_logEnabled) {
++      Logger::info(str::format(
++        "D3D11 DRS: swapchain resize — evicted ", evictedImages,
++        " inactive tier image(s) across ", trackedCount, " tracked texture(s)"));
++    }
++  }
++
++
 +  bool DxvkDrsController::OnPresent(DxvkDevice* dxvkDevice, D3D11ImmediateContext* ctx) {
 +    if (!m_enabled || !dxvkDevice || !ctx)
 +      return false;
++
++    if (unlikely(m_resetRequested.exchange(false, std::memory_order_acquire))) {
++      m_hasPrevSample = false;
++      m_ewmaInitialized = false;
++      m_carryIdleUs = 0ull;
++      m_validFrames = 0ull;
++      m_overBudgetFrames = 0u;
++      m_underBudgetFrames = 0u;
++    }
 +
 +    const auto now = std::chrono::steady_clock::now();
 +    const uint64_t gpuIdleUs = dxvkDevice->getGpuIdleTicks();
@@ -576,8 +610,8 @@ index 0000000..4340a57
 +    m_frameCount += 1ull;
 +    m_frameCountAtomic.store(m_frameCount, std::memory_order_relaxed);
 +
-+    // Periodically evict cached tier images idle for > 180 frames to stay UMA-friendly.
-+    if ((m_frameCount % 60ull) == 0ull) {
++    // Periodically evict cached tier images idle for > 90 frames to stay UMA-friendly.
++    if ((m_frameCount % 30ull) == 0ull) {
 +      std::lock_guard<dxvk::mutex> lock(m_mutex);
 +      for (D3D11CommonTexture* tex : m_textures)
 +        tex->EvictIdleDrsTiers(m_frameCount, kDuoDrsEvictIdleFrames);
@@ -682,10 +716,10 @@ index 0000000..4340a57
 +}
 diff --git a/src/d3d11/d3d11_duo_drs.h b/src/d3d11/d3d11_duo_drs.h
 new file mode 100644
-index 0000000..8e7c088
+index 0000000..f8b585d
 --- /dev/null
 +++ b/src/d3d11/d3d11_duo_drs.h
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,119 @@
 +#pragma once
 +
 +#include <atomic>
@@ -704,7 +738,7 @@ index 0000000..8e7c088
 +
 +  constexpr uint32_t kDuoDrsMaxTiers = 6u;
 +  constexpr uint32_t kDuoDrsTierSlotCount = kDuoDrsMaxTiers + 1u;
-+  constexpr uint64_t kDuoDrsEvictIdleFrames = 180ull;
++  constexpr uint64_t kDuoDrsEvictIdleFrames = 90ull;
 +
 +  inline VkExtent3D ComputeDuoDrsExtent(uint32_t baseW, uint32_t baseH, float scale) {
 +    if (scale >= 0.995f)
@@ -765,6 +799,12 @@ index 0000000..8e7c088
 +     */
 +    bool OnPresent(DxvkDevice* dxvkDevice, D3D11ImmediateContext* ctx);
 +
++    /**
++     * \brief Immediately evicts inactive cached DRS tier images and resets
++     *        feedback warmup on swapchain resolution/format changes.
++     */
++    void OnSwapChainResize();
++
 +  private:
 +
 +    bool      m_enabled = false;
@@ -780,6 +820,7 @@ index 0000000..8e7c088
 +    uint32_t              m_nativeTierSlot = kDuoDrsMaxTiers;
 +    std::atomic<uint32_t> m_activeTierAtomic = { 0u };
 +    std::atomic<uint64_t> m_frameCountAtomic = { 0ull };
++    std::atomic<bool>     m_resetRequested = { false };
 +
 +    bool     m_hasPrevSample = false;
 +    bool     m_ewmaInitialized = false;
@@ -815,10 +856,42 @@ index 6b8ca15..3eead03 100644
      Rc<DxvkImage> image = pTexture->GetImage();
      auto desc = pTexture->Desc();
 diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
-index 0b963ae..6744363 100644
+index 0b963ae..29542ee 100644
 --- a/src/d3d11/d3d11_swapchain.cpp
 +++ b/src/d3d11/d3d11_swapchain.cpp
-@@ -468,6 +468,11 @@ namespace dxvk {
+@@ -175,6 +175,10 @@ namespace dxvk {
+     const DXGI_SWAP_CHAIN_DESC1*    pDesc,
+     const UINT*                     pNodeMasks,
+           IUnknown* const*          ppPresentQueues) {
++    const bool resized = (m_desc.Width != pDesc->Width)
++                      || (m_desc.Height != pDesc->Height)
++                      || (m_desc.Format != pDesc->Format);
++
+     if (m_desc.Format != pDesc->Format)
+       m_presenter->setSurfaceFormat(GetSurfaceFormat(pDesc->Format));
+ 
+@@ -182,6 +186,20 @@ namespace dxvk {
+       m_presenter->setSurfaceExtent({ m_desc.Width, m_desc.Height });
+ 
+     m_desc = *pDesc;
++
++    if (resized) {
++      if (unlikely(m_parent->GetDrsController().IsEnabled()))
++        m_parent->GetDrsController().OnSwapChainResize();
++
++      // Release old backbuffers and drain in-flight CS/GPU references before
++      // allocating new resolution swapchain images to prevent UMA peak spikes.
++      m_backBuffers.clear();
++      auto immediateContext = m_parent->GetContext();
++      immediateContext->Flush();
++      immediateContext->SynchronizeCsThread(DxvkCsThread::SynchronizeAll);
++      m_device->waitForIdle();
++    }
++
+     CreateBackBuffers();
+     return S_OK;
+   }
+@@ -468,6 +486,11 @@ namespace dxvk {
        }
      }
  
@@ -831,7 +904,7 @@ index 0b963ae..6744363 100644
    }
  
 diff --git a/src/d3d11/d3d11_texture.cpp b/src/d3d11/d3d11_texture.cpp
-index 522a474..f7eea68 100644
+index 522a474..99bffe1 100644
 --- a/src/d3d11/d3d11_texture.cpp
 +++ b/src/d3d11/d3d11_texture.cpp
 @@ -33,6 +33,26 @@ namespace dxvk {
@@ -943,13 +1016,17 @@ index 522a474..f7eea68 100644
  
      if (m_mapMode == D3D11_COMMON_TEXTURE_MAP_MODE_DIRECT) {
        m_mapStorage = m_image->storage();
-@@ -402,7 +484,127 @@ namespace dxvk {
+@@ -402,7 +484,157 @@ namespace dxvk {
    
    
    D3D11CommonTexture::~D3D11CommonTexture() {
 -    
-+    if (m_drs != nullptr)
++    if (m_drs != nullptr) {
 +      m_device->GetDrsController().UnregisterTexture(this);
++      std::lock_guard<dxvk::mutex> lock(m_drs->mutex);
++      for (uint32_t i = 0; i < kDuoDrsTierSlotCount; i++)
++        m_drs->tiers[i].image = nullptr;
++    }
 +  }
 +
 +  Rc<DxvkImage> D3D11CommonTexture::GetDrsImage() const {
@@ -991,9 +1068,21 @@ index 522a474..f7eea68 100644
 +      m_drs->tiers[tierIdx].image = createdImage;
 +    }
 +
++    const uint32_t prevTier = m_drs->activeTier;
++    if (prevTier < kDuoDrsTierSlotCount && prevTier != tierIdx)
++      m_drs->tiers[prevTier].lastUsedFrame = frameCount;
++
 +    m_drs->tiers[tierIdx].lastUsedFrame = frameCount;
 +    m_drs->activeTier = tierIdx;
 +    m_image = m_drs->tiers[tierIdx].image;
++
++    // Retain at most the active tier and immediately previous tier so rapid
++    // multi-tier ramps never hold 3-5 full RT copies simultaneously on UMA.
++    for (uint32_t i = 0; i < kDuoDrsTierSlotCount; i++) {
++      if (i != tierIdx && i != prevTier)
++        m_drs->tiers[i].image = nullptr;
++    }
++
 +    m_duoScaleX.store(float(tierExtent.width) / float(m_desc.Width), std::memory_order_release);
 +    m_duoScaleY.store(float(tierExtent.height) / float(m_desc.Height), std::memory_order_release);
 +    m_drs->generation.fetch_add(1ull, std::memory_order_acq_rel);
@@ -1069,10 +1158,24 @@ index 522a474..f7eea68 100644
 +        m_drs->tiers[i].image = nullptr;
 +      }
 +    }
++  }
++
++  size_t D3D11CommonTexture::EvictInactiveDrsTiers() {
++    if (!m_drs)
++      return 0u;
++    size_t evicted = 0u;
++    std::lock_guard<dxvk::mutex> lock(m_drs->mutex);
++    for (uint32_t i = 0; i < kDuoDrsTierSlotCount; i++) {
++      if (i == m_drs->activeTier || m_drs->tiers[i].image == nullptr)
++        continue;
++      m_drs->tiers[i].image = nullptr;
++      evicted += 1u;
++    }
++    return evicted;
    }
    
    
-@@ -542,20 +744,35 @@ namespace dxvk {
+@@ -542,20 +774,35 @@ namespace dxvk {
      if (!m_ubwcNarrowed.load(std::memory_order_acquire))
        return;
  
@@ -1114,7 +1217,7 @@ index 522a474..f7eea68 100644
        m_device->GetContext()->InjectCsChunk(DxvkCsQueue::HighPriority, std::move(chunk), true);
        Logger::info(str::format("D3D11: UBWC typeless fallback expanded format ", m_desc.Format,
 diff --git a/src/d3d11/d3d11_texture.h b/src/d3d11/d3d11_texture.h
-index 3610716..8b7861b 100644
+index 3610716..fd39702 100644
 --- a/src/d3d11/d3d11_texture.h
 +++ b/src/d3d11/d3d11_texture.h
 @@ -3,11 +3,16 @@
@@ -1145,7 +1248,7 @@ index 3610716..8b7861b 100644
      }
      
      /**
-@@ -568,6 +575,19 @@ namespace dxvk {
+@@ -568,6 +575,20 @@ namespace dxvk {
      VkFormat GetSdrRtOverrideFormat() const {
        return m_sdrRtOverrideFmt;
      }
@@ -1162,10 +1265,11 @@ index 3610716..8b7861b 100644
 +    Rc<DxvkImage> SetDrsTier(uint32_t tierIdx, float scale, uint64_t frameCount);
 +    bool PinDrsToNative(const char* reason);
 +    void EvictIdleDrsTiers(uint64_t currentFrame, uint64_t idleThreshold);
++    size_t EvictInactiveDrsTiers();
      
      /**
       * \brief Retrieves D3D11on12 resource info
-@@ -645,7 +665,28 @@ namespace dxvk {
+@@ -645,7 +666,28 @@ namespace dxvk {
      VkFormat                      m_ubwcFmt0 = VK_FORMAT_UNDEFINED;
      VkFormat                      m_ubwcFmt1 = VK_FORMAT_UNDEFINED;
      VkFormat                      m_sdrRtOverrideFmt = VK_FORMAT_UNDEFINED;

@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically guard zram0 physical RAM usage via eMMC writeback (Zero-OOM)
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=8s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

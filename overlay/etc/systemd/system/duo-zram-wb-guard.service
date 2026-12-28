@@ -1,0 +1,11 @@
+[Unit]
+Description=DuoLinux pressure-aware zram0 eMMC writeback guard (Zero-OOM)
+ConditionPathExists=/sys/block/zram0/writeback
+After=systemd-zram-setup@zram0.service
+
+[Service]
+Type=oneshot
+AllowedCPUs=0-3
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/usr/local/sbin/duo-zram-wb-flush --guard

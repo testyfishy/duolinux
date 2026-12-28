@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
-# Attach HS400 eMMC loopback backing device for zram0 writeback before zram-generator sets disksize.
-# Safe no-op if /mnt/duogames/duo-zram-backing.img is absent (e.g. MicroSD rescue boot) or already attached.
+# Attach HS400 eMMC loopback backing device for zram0 writeback before zram-generator sets disksize,
+# and enforce a safe zram0 physical RAM ceiling (mem_limit) so zspages never starve Normal zone.
+# Safe no-op for backing_dev if /mnt/duogames/duo-zram-backing.img is absent (e.g. MicroSD rescue boot)
+# or already attached; mem_limit is always enforced when /sys/block/zram0/mem_limit is writable.
 set -u
+
+# Cap zram0 physical zspages RAM at 896 MiB (939524096 bytes) on 5.3 GiB SM6125 so zram0
+# never consumes ~1.5-2.0 GiB of Normal/DMA zone and starves kswapd0/Vulkan allocations.
+# Excess cold/incompressible pages are written back to eMMC backing_dev by duo-zram-wb-flush/guard.
+ZRAM_MEM_LIMIT_BYTES="${DUO_ZRAM_MEM_LIMIT_BYTES:-939524096}"
+if [ -w /sys/block/zram0/mem_limit ]; then
+    echo "$ZRAM_MEM_LIMIT_BYTES" > /sys/block/zram0/mem_limit 2>/dev/null || true
+fi
+
 IMG="/mnt/duogames/duo-zram-backing.img"
 [ -f "$IMG" ] || exit 0
 [ -w /sys/block/zram0/backing_dev ] || exit 0

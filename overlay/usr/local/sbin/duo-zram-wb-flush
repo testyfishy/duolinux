@@ -1,10 +1,76 @@
 #!/usr/bin/env bash
-# Write back idle/frozen zram0 pages (e.g. SIGSTOPped Steam CEF) onto HS400 eMMC backing_dev,
-# reclaiming ~1.0-1.5 GiB of physical LPDDR4X RAM for active games without OOM or swap thrashing.
+# Write back incompressible/idle zram0 pages onto HS400 eMMC backing_dev and ensure
+# /sys/block/zram0/mem_limit is capped so zspages never starve Normal zone on SM6125.
+#
+# Modes:
+#   duo-zram-wb-flush           Immediate flush (e.g. game-enter after SIGSTOPping Steam CEF).
+#   duo-zram-wb-flush --guard   Pressure-aware periodic guard (0% idle CPU & 0 writes below threshold):
+#                               flushes huge + truly-idle pages whenever zram0 mem_used_total > 384 MiB
+#                               or MemAvailable < 1200 MiB, with emergency full flush under critical pressure.
 set -u
+
+ZRAM_MEM_LIMIT_BYTES="${DUO_ZRAM_MEM_LIMIT_BYTES:-939524096}" # 896 MiB hard zspages ceiling
+ZRAM_HIGH_BYTES="${DUO_ZRAM_WB_HIGH_BYTES:-402653184}"        # 384 MiB moderate writeback trigger
+ZRAM_CRIT_BYTES="${DUO_ZRAM_WB_CRIT_BYTES:-671088640}"        # 640 MiB critical flush trigger
+MEM_AVAIL_LOW_KB="${DUO_ZRAM_MEM_AVAIL_LOW_KB:-1228800}"      # 1200 MiB MemAvailable trigger
+MEM_AVAIL_CRIT_KB="${DUO_ZRAM_MEM_AVAIL_CRIT_KB:-768000}"     # 750 MiB critical MemAvailable trigger
+
+read_mem_avail_kb() {
+    local key val _unit
+    MEM_AVAIL_KB=0
+    while read -r key val _unit; do
+        if [ "$key" = "MemAvailable:" ]; then
+            MEM_AVAIL_KB="${val:-0}"
+            return 0
+        fi
+    done < /proc/meminfo 2>/dev/null || true
+}
+
+read_zram_mm_stat() {
+    local _orig _compr _rest
+    ZRAM_MEM_USED=0
+    ZRAM_CUR_LIMIT=0
+    if [ -r /sys/block/zram0/mm_stat ]; then
+        read -r _orig _compr ZRAM_MEM_USED ZRAM_CUR_LIMIT _rest < /sys/block/zram0/mm_stat 2>/dev/null || true
+        ZRAM_MEM_USED="${ZRAM_MEM_USED:-0}"
+        ZRAM_CUR_LIMIT="${ZRAM_CUR_LIMIT:-0}"
+    fi
+}
+
+# Always enforce mem_limit if unset (0) or looser than configured ceiling.
+read_zram_mm_stat
+if { [ "${ZRAM_CUR_LIMIT:-0}" -eq 0 ] || [ "${ZRAM_CUR_LIMIT:-0}" -gt "$ZRAM_MEM_LIMIT_BYTES" ]; } && [ -w /sys/block/zram0/mem_limit ]; then
+    echo "$ZRAM_MEM_LIMIT_BYTES" > /sys/block/zram0/mem_limit 2>/dev/null || true
+fi
+
 [ -w /sys/block/zram0/writeback ] || exit 0
-BD="$(cat /sys/block/zram0/backing_dev 2>/dev/null || echo none)"
+read -r BD < /sys/block/zram0/backing_dev 2>/dev/null || BD="none"
 [ "$BD" != "none" ] && [ -n "$BD" ] || exit 0
+
+if [ "${1:-}" = "--guard" ]; then
+    read_mem_avail_kb
+    if [ "$ZRAM_MEM_USED" -le "$ZRAM_HIGH_BYTES" ] && [ "$MEM_AVAIL_KB" -ge "$MEM_AVAIL_LOW_KB" ]; then
+        exit 0
+    fi
+
+    # 1. Immediately evict incompressible 4 KiB pages (0% compression gain in RAM).
+    echo huge > /sys/block/zram0/writeback 2>/dev/null || true
+    # 2. Write back pages untouched since the previous guard mark (true-idle, avoids hot-page churn).
+    echo idle > /sys/block/zram0/writeback 2>/dev/null || true
+    # 3. Mark remaining zram0 pages idle for the next guard cycle (any access clears ZRAM_IDLE).
+    echo all > /sys/block/zram0/idle 2>/dev/null || true
+
+    # 4. Under critical pressure (e.g. 3D stage load or resolution-switch burst), immediately flush marked pages.
+    read_zram_mm_stat
+    read_mem_avail_kb
+    if [ "$ZRAM_MEM_USED" -gt "$ZRAM_CRIT_BYTES" ] || [ "$MEM_AVAIL_KB" -lt "$MEM_AVAIL_CRIT_KB" ]; then
+        echo idle > /sys/block/zram0/writeback 2>/dev/null || true
+    fi
+    exit 0
+fi
+
+# Immediate one-shot flush (game-enter / manual invocation).
+echo huge > /sys/block/zram0/writeback 2>/dev/null || true
 echo all > /sys/block/zram0/idle 2>/dev/null || true
 echo idle > /sys/block/zram0/writeback 2>/dev/null || true
 exit 0
