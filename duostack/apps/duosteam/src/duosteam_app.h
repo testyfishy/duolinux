@@ -314,7 +314,8 @@ public:
         TabSettings = 3,
         TabAccount = 3, // Back-compat alias
         TabInGameTelemetry = 4,
-        TabInGameTrackpad = 5,
+        TabInGameControls = 5,
+        TabInGameTrackpad = 6,
     };
 
     explicit SteamDeckWindow(SteamLibrary *lib,
@@ -366,6 +367,7 @@ private:
     QWidget *createDownloadsPane();
     QWidget *createSettingsPane();
     QWidget *createInGameTelemetryPane();
+    QWidget *createInGameControlsPane();
     QWidget *createInGameTrackpadPane();
 
     // Auth Gate lifecycle
@@ -412,6 +414,26 @@ private:
     void updateFeasibilityProgressUi(int screened, int total, int unlikelyCount);
     void applyTelemetryVisibility();
     void saveHardwareTestFromUi();
+
+    // Per-Game Live Controller Profile & Button Remapping
+    void refreshControlsPane();
+    void applyControlsQuickPreset(GamepadFaceLayout preset, bool applyLiveNow);
+    void syncControlsGridFromDraft();
+    void readControlsDraftFromGrid();
+    void applyControlsLive(bool showToast = true);
+    void saveControlsForCurrentGame();
+    void resetControlsForCurrentGame();
+    void openSaveControllerPresetDialog();
+    void refreshSavedControllerPresetsCombo();
+    QString resolveEffectiveGlobalGamepadLayout() const;
+    QString writeCustomGamepadProfileYaml(const QString &gameKey,
+                                          const QString &profileTitle,
+                                          const QMap<QString, QString> &effectiveMap,
+                                          QString *errOut = nullptr) const;
+    QString resolveConcreteGamepadProfilePath(const SteamGameEntry &game,
+                                              const GameLaunchConfig &cfg,
+                                              QString *errOut = nullptr) const;
+    bool applyInputPlumberProfileLive(const QString &yamlPath, QString *errOut = nullptr);
 
     // Telemetry, Hardware Controls & OSK
     void updateLiveTelemetry();
@@ -474,8 +496,8 @@ private:
     duoshared::DuoHeaderBar *m_header = nullptr;
     QStackedWidget *m_tabStack = nullptr;
     bool m_mainShellBuilt = false;
-    bool m_tabBuilt[6] = {false, false, false, false, false, false};
-    QWidget *m_tabPlaceholders[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+    bool m_tabBuilt[7] = {false, false, false, false, false, false, false};
+    QWidget *m_tabPlaceholders[7] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
     bool m_initialScanTriggered = false;
     bool m_realSteamWarmTriggered = false;
 
@@ -604,10 +626,27 @@ private:
     QLabel *m_activeGameBanner = nullptr;
     QPushButton *m_telLogsBtn = nullptr;
     QPushButton *m_darkTrackpadBtn = nullptr;
-    QPushButton *m_jumpTrackpadBtn = nullptr;
     QPushButton *m_forceExitBtn = nullptr;
 
-    // Tab 5: In-Game Trackpad & Hotkey Macros
+    // Tab 5: In-Game Controls & Per-Game Button Remapper
+    QLabel *m_ctrlStatusLabel = nullptr;
+    QComboBox *m_ctrlSavedProfileCombo = nullptr;
+    QPushButton *m_ctrlSavePresetBtn = nullptr;
+    QPushButton *m_ctrlPresetGlobalBtn = nullptr;
+    QPushButton *m_ctrlPresetLabelsBtn = nullptr;
+    QPushButton *m_ctrlPresetXboxBtn = nullptr;
+    QPushButton *m_ctrlPresetSwapABBtn = nullptr;
+    QHash<QString, QComboBox *> m_ctrlButtonCombos;
+    QHash<QString, QLabel *> m_ctrlButtonLabels;
+    QPushButton *m_ctrlApplyLiveBtn = nullptr;
+    QPushButton *m_ctrlSaveGameBtn = nullptr;
+    QPushButton *m_ctrlResetBtn = nullptr;
+    GamepadFaceLayout m_ctrlDraftLayout = GamepadFaceLayout::GlobalDefault;
+    QMap<QString, QString> m_ctrlDraftCustomMap;
+    QString m_ctrlDraftProfileName;
+    bool m_ctrlSyncingUi = false;
+
+    // Tab 6: In-Game Trackpad & Hotkey Macros
     PcTrackpadWidget *m_trackpadWidget = nullptr;
     QPushButton *m_lClickBtn = nullptr;
     QPushButton *m_mClickBtn = nullptr;

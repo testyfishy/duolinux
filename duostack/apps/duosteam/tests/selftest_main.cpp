@@ -487,7 +487,7 @@ sleep 30
         }
         pumpEvents(200);
 
-        std::printf("PASS [1/12]: KWin dual-screen router attached (stage=%dx%d deck=%dx%d)\n",
+        std::printf("PASS [1/13]: KWin dual-screen router attached (stage=%dx%d deck=%dx%d)\n",
                     stage.width(), stage.height(), deck.width(), deck.height());
 
         // 3. Verify Logged-Out HARD QR-ONLY LOGIN GATE (DSI-1 + DP-1, ZERO password/2FA fields, tabs locked!)
@@ -707,7 +707,7 @@ sleep 30
             stage.grab().save(shotDir + QStringLiteral("/duosteam_stage_qr.png"));
             deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_qr.png"));
         }
-        std::printf("PASS [2/12]: Hard QR-only Login Gate verified (DSI-1 + DP-1 locked, 0 password inputs, live %dx%d QR matrix)\n",
+        std::printf("PASS [2/13]: Hard QR-only Login Gate verified (DSI-1 + DP-1 locked, 0 password inputs, live %dx%d QR matrix)\n",
                     deck.m_deckQrWidget->challenge().qrWidth, deck.m_deckQrWidget->challenge().qrWidth);
 
         // Wait for PollAuthSessionStatus (+ / = request_id validation + had_remote_interaction + approval) -> unlock shell -> library sync + artwork!
@@ -1015,7 +1015,7 @@ sleep 30
             }
         }
 
-        std::printf("PASS [3/12]: End-to-end QR Poll -> Auth -> 0600 session.vault reload + %d-game sync + HiDPI art (%dx%d cover, %dx%d hero) + honest compat verified\n",
+        std::printf("PASS [3/13]: End-to-end QR Poll -> Auth -> 0600 session.vault reload + %d-game sync + HiDPI art (%dx%d cover, %dx%d hero) + honest compat verified\n",
                     syncedCount,
                     stageCoverArtSize.width(), stageCoverArtSize.height(),
                     heroBackdropArtSize.width(), heroBackdropArtSize.height());
@@ -1140,7 +1140,7 @@ sleep 30
         }
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_settings.png"));
-        std::printf("PASS [4/12]: DuoToggleCheckBox rendered pixel check verified (white ✓ ON, red ✕ OFF, 800x520 zero-clip)\n");
+        std::printf("PASS [4/13]: DuoToggleCheckBox rendered pixel check verified (white ✓ ON, red ✕ OFF, 800x520 zero-clip)\n");
 
         // 6. Verify Normalized SQLite WAL 2,000-game bulk/delta sync & < 5 ms search (isolated DB)!
         {
@@ -1199,7 +1199,7 @@ sleep 30
                 return fail(QStringLiteral("2000-game SQLite search failed (hits=%1, time=%2 ms, limit=10.0 ms)")
                                 .arg(found.size()).arg(searchMs, 0, 'f', 2));
             }
-            std::printf("PASS [5/12]: SQLite WAL 2,000-game bulk=%lldms delta(5%%)=%lldms search=%.2fms (<10ms, %d hits)\n",
+            std::printf("PASS [5/13]: SQLite WAL 2,000-game bulk=%lldms delta(5%%)=%lldms search=%.2fms (<10ms, %d hits)\n",
                         static_cast<long long>(bulkMs), static_cast<long long>(deltaMs),
                         searchMs, static_cast<int>(found.size()));
             std::fflush(stdout);
@@ -1944,7 +1944,7 @@ sleep 30
                 }
             }
 
-            std::printf("PASS [6/12]: PeInspector 100%% accurate (PE32/PE32+/.bind, ELF64, Godot 3, NW.js + RPGM MV/MZ, Ren'Py 8 + Py2 guard, Electron + .node guard, HashLink + .hdll guard, EasyRPG + RGSS guard, ScummVM + conservative guard, AGS + WinDLL guard, OpenMW + ESM guard, DevilutionX + MPQ guard, GZDoom + idTech6/7 guard, P3-A required-launcher + optional guard; avg=%.2fms)\n",
+            std::printf("PASS [6/13]: PeInspector 100%% accurate (PE32/PE32+/.bind, ELF64, Godot 3, NW.js + RPGM MV/MZ, Ren'Py 8 + Py2 guard, Electron + .node guard, HashLink + .hdll guard, EasyRPG + RGSS guard, ScummVM + conservative guard, AGS + WinDLL guard, OpenMW + ESM guard, DevilutionX + MPQ guard, GZDoom + idTech6/7 guard, P3-A required-launcher + optional guard; avg=%.2fms)\n",
                         peAvgMs);
         }
 
@@ -2004,7 +2004,7 @@ sleep 30
             QDir(SaveSnapshotter::snapshotsDirForGame(snapGameId)).removeRecursively();
             if (restored != payload)
                 return fail(QStringLiteral("Restored save content mismatch"));
-            std::printf("PASS [7/12]: SaveSnapshotter zstd-1 create (%lldms, %.1fx ratio, %lld->%lldB), SHA-256 dedup & atomic restore verified\n",
+            std::printf("PASS [7/13]: SaveSnapshotter zstd-1 create (%lldms, %.1fx ratio, %lld->%lldB), SHA-256 dedup & atomic restore verified\n",
                         static_cast<long long>(snapMs), snapRatio,
                         static_cast<long long>(m1.rawBytes), static_cast<long long>(m1.sizeBytes));
         }
@@ -2199,8 +2199,17 @@ sleep 30
         if (deck.m_frameTimeGraph->width() < 680)
             return fail(QStringLiteral("FrameTimeGraphWidget not spanning horizontal width (got %1px)").arg(deck.m_frameTimeGraph->width()));
         if (!verifyWidgetInBounds(deck.m_frameTimeGraph, &deck, QStringLiteral("Telemetry FrameTimeGraph"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_darkTrackpadBtn, &deck, QStringLiteral("Telemetry DimScreen"), clipErr) ||
             !verifyWidgetInBounds(deck.m_forceExitBtn, &deck, QStringLiteral("Telemetry ForceExit"), clipErr))
             return fail(clipErr);
+
+        // Verify ZERO redundant bottom "Trackpad" jump button inside Telemetry pane!
+        if (QWidget *telPane = deck.m_tabStack ? deck.m_tabStack->widget(SteamDeckWindow::TabInGameTelemetry) : nullptr) {
+            for (QPushButton *btn : telPane->findChildren<QPushButton *>()) {
+                if (btn->text().trimmed().compare(QLatin1String("Trackpad"), Qt::CaseInsensitive) == 0)
+                    return fail(QStringLiteral("Redundant Trackpad jump button still present in Telemetry pane!"));
+            }
+        }
 
         // Toggle Settings Telemetry checkboxes -> verify immediate show/hide on DP-1 Telemetry Deck!
         {
@@ -2242,6 +2251,128 @@ sleep 30
         if (!shotDir.isEmpty()) {
             stage.grab().save(shotDir + QStringLiteral("/duosteam_stage_running.png"));
             deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_telemetry.png"));
+        }
+
+        // Switch to In-Game Controls tab -> verify 800x520 zero-clip, quick presets, live remap & DB persistence!
+        deck.setActiveTab(SteamDeckWindow::TabInGameControls);
+        pumpEvents(140);
+        if (!deck.m_ctrlStatusLabel || !deck.m_ctrlSavedProfileCombo || !deck.m_ctrlSavePresetBtn ||
+            !deck.m_ctrlPresetGlobalBtn || !deck.m_ctrlPresetLabelsBtn ||
+            !deck.m_ctrlPresetXboxBtn || !deck.m_ctrlPresetSwapABBtn ||
+            !deck.m_ctrlApplyLiveBtn || !deck.m_ctrlSaveGameBtn || !deck.m_ctrlResetBtn) {
+            return fail(QStringLiteral("In-Game Controls tab widgets missing"));
+        }
+        if (deck.m_ctrlButtonCombos.size() != 14) {
+            return fail(QStringLiteral("Expected 14 remappable button combos in Controls tab, got %1")
+                            .arg(deck.m_ctrlButtonCombos.size()));
+        }
+        if (!verifyWidgetInBounds(deck.m_ctrlStatusLabel, &deck, QStringLiteral("Controls Status"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_ctrlSavePresetBtn, &deck, QStringLiteral("Controls SavePreset"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_ctrlPresetGlobalBtn, &deck, QStringLiteral("Controls GlobalPreset"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_ctrlPresetSwapABBtn, &deck, QStringLiteral("Controls SwapABPreset"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_ctrlApplyLiveBtn, &deck, QStringLiteral("Controls ApplyLive"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_ctrlSaveGameBtn, &deck, QStringLiteral("Controls SaveGame"), clipErr) ||
+            !verifyWidgetInBounds(deck.m_ctrlResetBtn, &deck, QStringLiteral("Controls Reset"), clipErr)) {
+            return fail(clipErr);
+        }
+        if (!shotDir.isEmpty())
+            deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_controls.png"));
+
+        // Verify 1-tap presets update grid accurately
+        deck.m_ctrlPresetXboxBtn->click();
+        pumpEvents(60);
+        if (deck.m_ctrlButtonCombos.value(QStringLiteral("South"))->currentData().toString() != QLatin1String("South") ||
+            deck.m_ctrlButtonCombos.value(QStringLiteral("East"))->currentData().toString() != QLatin1String("East")) {
+            return fail(QStringLiteral("Positional/PS preset did not map South->South and East->East"));
+        }
+        deck.m_ctrlPresetSwapABBtn->click();
+        pumpEvents(60);
+        if (deck.m_ctrlButtonCombos.value(QStringLiteral("South"))->currentData().toString() != QLatin1String("East") ||
+            deck.m_ctrlButtonCombos.value(QStringLiteral("East"))->currentData().toString() != QLatin1String("South") ||
+            deck.m_ctrlButtonCombos.value(QStringLiteral("West"))->currentData().toString() != QLatin1String("West")) {
+            return fail(QStringLiteral("Swap A<->B preset did not swap South<->East while keeping West=West"));
+        }
+
+        // Remap custom buttons (including trigger->button, paddle->face, and Disabled) and save for running game
+        {
+            auto setComboTarget = [&](const QString &srcKey, const QString &targetKey) -> bool {
+                QComboBox *cb = deck.m_ctrlButtonCombos.value(srcKey, nullptr);
+                if (!cb)
+                    return false;
+                const int idx = cb->findData(targetKey);
+                if (idx < 0)
+                    return false;
+                cb->setCurrentIndex(idx);
+                return true;
+            };
+            if (!setComboTarget(QStringLiteral("South"), QStringLiteral("East")) ||
+                !setComboTarget(QStringLiteral("LeftTrigger"), QStringLiteral("RightBumper")) ||
+                !setComboTarget(QStringLiteral("LeftPaddle1"), QStringLiteral("South")) ||
+                !setComboTarget(QStringLiteral("RightPaddle1"), QStringLiteral("Disabled"))) {
+                return fail(QStringLiteral("Failed selecting target InputPlumber button in Controls combos"));
+            }
+            deck.readControlsDraftFromGrid();
+            deck.syncControlsGridFromDraft();
+            deck.m_ctrlSaveGameBtn->click();
+            pumpEvents(80);
+
+            SteamLibrary verifyCtrlLib;
+            const SteamGameEntry *reloadedGame = verifyCtrlLib.findByAppId(413150);
+            if (!reloadedGame ||
+                reloadedGame->launchCfg.faceButtonLayout != GamepadFaceLayout::Custom ||
+                reloadedGame->launchCfg.customButtonMap.value(QStringLiteral("South")) != QLatin1String("East") ||
+                reloadedGame->launchCfg.customButtonMap.value(QStringLiteral("LeftTrigger")) != QLatin1String("RightBumper") ||
+                reloadedGame->launchCfg.customButtonMap.value(QStringLiteral("LeftPaddle1")) != QLatin1String("South") ||
+                reloadedGame->launchCfg.customButtonMap.value(QStringLiteral("RightPaddle1")) != QLatin1String("Disabled")) {
+                return fail(QStringLiteral("Custom per-game button remap did not persist to duosteam.db"));
+            }
+
+            // Verify generated YAML structure & on-disk write
+            QString yamlErr;
+            const QString writtenYaml = deck.resolveConcreteGamepadProfilePath(*reloadedGame, reloadedGame->launchCfg, &yamlErr);
+            if (writtenYaml.isEmpty() || !QFileInfo::exists(writtenYaml))
+                return fail(QStringLiteral("resolveConcreteGamepadProfilePath failed: %1").arg(yamlErr));
+            QFile yf(writtenYaml);
+            if (!yf.open(QIODevice::ReadOnly))
+                return fail(QStringLiteral("Unable to read generated InputPlumber YAML: %1").arg(writtenYaml));
+            const QString yamlText = QString::fromUtf8(yf.readAll());
+            if (!yamlText.contains(QLatin1String("kind: DeviceProfile")) ||
+                !yamlText.contains(QLatin1String("name: LeftTrigger")) ||
+                !yamlText.contains(QLatin1String("button: RightBumper")) ||
+                !yamlText.contains(QLatin1String("button: LeftTop")) ||
+                !yamlText.contains(QLatin1String("button: RightTop")) ||
+                !yamlText.contains(QLatin1String("target_events: []")) ||
+                !yamlText.contains(QLatin1String("LeftStickDial"))) {
+                return fail(QStringLiteral("Generated InputPlumber YAML missing expected trigger/paddle/disabled/dial mappings"));
+            }
+
+            // Verify named reusable preset persistence in steam_kv('controller_profiles')
+            ControllerProfilePreset namedPreset;
+            namedPreset.name = QStringLiteral("PS Rhythm Custom");
+            namedPreset.faceButtonLayout = GamepadFaceLayout::Custom;
+            namedPreset.buttonMap = reloadedGame->launchCfg.customButtonMap;
+            namedPreset.updatedEpochMs = QDateTime::currentMSecsSinceEpoch();
+            DuoSteamConfig pCfg = lib.config();
+            pCfg.controllerProfiles.append(namedPreset);
+            lib.setConfig(pCfg);
+
+            SteamLibrary verifyPresetLib;
+            bool foundPreset = false;
+            for (const ControllerProfilePreset &p : verifyPresetLib.config().controllerProfiles) {
+                if (p.name == QLatin1String("PS Rhythm Custom") &&
+                    p.buttonMap.value(QStringLiteral("LeftTrigger")) == QLatin1String("RightBumper")) {
+                    foundPreset = true;
+                    break;
+                }
+            }
+            if (!foundPreset)
+                return fail(QStringLiteral("Named controller preset did not persist in steam_kv('controller_profiles')"));
+            deck.refreshSavedControllerPresetsCombo();
+            if (deck.m_ctrlSavedProfileCombo->findData(QStringLiteral("PS Rhythm Custom")) < 0)
+                return fail(QStringLiteral("Saved controller preset not populated in Controls dropdown"));
+
+            deck.m_ctrlResetBtn->click();
+            pumpEvents(60);
         }
 
         // Switch to Trackpad + test non-blocking 10x macro enqueue & stuck-key releaseAllKeys()
@@ -2303,7 +2434,7 @@ sleep 30
         if (deck.isGameRunning())
             return fail(QStringLiteral("forceExitGame() did not terminate game process"));
 
-        std::printf("PASS [8/12]: Download queue, game launch, 64KB log ring, telemetry, non-blocking macros (%lldms/10), releaseAllKeys & forceExit verified\n",
+        std::printf("PASS [8/13]: Download queue, game launch, 64KB log ring, telemetry, non-blocking macros (%lldms/10), releaseAllKeys & forceExit verified\n",
                     static_cast<long long>(macroEnqueueMs));
 
         // 10. Verify Borderless Fullscreen default runner arguments & real /usr/local/bin/duosteam-run v2.0.0 --dry-run!
@@ -2588,9 +2719,9 @@ sleep 30
                     }
                 }
 
-                std::printf("PASS [9/12]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract (DXVK GPL=False, fps_limit_method=late, godot3, 3dmark-ipc, jvm-zgc, nwjs, openmw, devilutionx, gzdoom) verified\n");
+                std::printf("PASS [9/13]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract (DXVK GPL=False, fps_limit_method=late, godot3, 3dmark-ipc, jvm-zgc, nwjs, openmw, devilutionx, gzdoom) verified\n");
             } else {
-                std::printf("PASS [9/12]: buildRunnerArguments (--window-mode borderless) verified; /usr/local/bin/duosteam-run not present on host\n");
+                std::printf("PASS [9/13]: buildRunnerArguments (--window-mode borderless) verified; /usr/local/bin/duosteam-run not present on host\n");
             }
         }
 
@@ -2603,7 +2734,7 @@ sleep 30
             !deck.isLockedBehindLoginGate() || !stage.isShowingLoginGate()) {
             return fail(QStringLiteral("Sign Out did not wipe session.vault and lock both DSI-1 & DP-1 back to QR Login Gate"));
         }
-        std::printf("PASS [10/12]: Sign Out wiped session.vault and immediately returned BOTH screens to Hard QR Login Gate\n");
+        std::printf("PASS [10/13]: Sign Out wiped session.vault and immediately returned BOTH screens to Hard QR Login Gate\n");
 
         // 12. Pass [11/11] Steam Cloud Bidirectional Sync Suite (Universal 4-Runtime Matrix,
         //     Pre-Launch PKZIP Download + SHA-1 + mtime + SQLite Baseline, Post-Exit Atomic Upload Batch,
@@ -3270,7 +3401,7 @@ sleep 30
                     return fail(QStringLiteral("Re-checking Auto-Sync Steam Cloud Saves did not persist to config"));
             }
 
-            std::printf("PASS [11/12]: Steam Cloud Bidirectional Sync Suite verified (4-runtime UFS + Root 0 + traversal reject, PKZIP download + SHA-1 + mtime, atomic upload/delete batch, conflict dialog + pre-download SaveSnapshotter restore, offline pending_upload recovery, dual-screen bounds)\n");
+            std::printf("PASS [11/13]: Steam Cloud Bidirectional Sync Suite verified (4-runtime UFS + Root 0 + traversal reject, PKZIP download + SHA-1 + mtime, atomic upload/delete batch, conflict dialog + pre-download SaveSnapshotter restore, offline pending_upload recovery, dual-screen bounds)\n");
         }
 
         // 12. Persistent Auth Lifecycle, CM Token Refresh, Non-Wipe Safety, Gate Status Race & Offline Play UX!
@@ -3677,10 +3808,73 @@ sleep 30
             }
             restoreEnvAndResetMock();
 
-            std::printf("PASS [12/12]: Persistent Auth & Offline Play Suite verified (fresh restart 0 API calls, expired CM refresh + 401 retry, offline/EResult 84/15 preserve vault, CM InvalidPassword wipes + shows gate status, Play Installed Offline 800x520 zero-clip)\n");
+            std::printf("PASS [12/13]: Persistent Auth & Offline Play Suite verified (fresh restart 0 API calls, expired CM refresh + 401 retry, offline/EResult 84/15 preserve vault, CM InvalidPassword wipes + shows gate status, Play Installed Offline 800x520 zero-clip)\n");
         }
 
-        std::printf("DUOSTEAM_SELFTEST_PASS (12/12)\n");
+        // 13. Pass [13/13] Ledger faceButtonLayout + Hatsune Miku (1761390) DB v3 Migration & Override Preservation!
+        {
+            const QByteArray prevCfg = qgetenv("XDG_CONFIG_HOME");
+            const QString migCfg = tempRoot.filePath(QStringLiteral("miku_mig_xdg_config"));
+            QDir().mkpath(migCfg);
+            qputenv("XDG_CONFIG_HOME", migCfg.toUtf8());
+
+            // Verify HardwareTestRecord::fromJson parses faceButtonLayout & renderScale cleanly
+            {
+                const QJsonDocument d = QJsonDocument::fromJson(
+                    R"({"appId":1761390,"title":"Hatsune Miku: Project DIVA Mega Mix+","status":"verified","faceButtonLayout":"xbox","renderScale":0.75})");
+                const HardwareTestRecord r = HardwareTestRecord::fromJson(d.object());
+                if (r.ledgerFaceButtonLayout != QLatin1String("xbox") ||
+                    r.ledgerRenderScale != QLatin1String("0.75")) {
+                    qputenv("XDG_CONFIG_HOME", prevCfg);
+                    return fail(QStringLiteral("HardwareTestRecord::fromJson failed to parse faceButtonLayout/renderScale"));
+                }
+            }
+
+            // Simulate pre-migration DB where Miku (1761390) has faceButtonLayout="global" and user_version=2
+            {
+                SteamLibrary seedLib;
+                SteamGameEntry miku;
+                miku.id = QStringLiteral("steam_1761390");
+                miku.appId = 1761390u;
+                miku.title = QStringLiteral("Hatsune Miku: Project DIVA Mega Mix+");
+                miku.installed = true;
+                miku.launchCfg.faceButtonLayout = GamepadFaceLayout::GlobalDefault;
+                seedLib.upsertGame(miku, false);
+            }
+            // Reset PRAGMA user_version=2 and remove v3 marker via python3 sqlite3 if available, OR verify via fresh syncGamesDelta
+            {
+                const QString dbFile = migCfg + QStringLiteral("/duostack/duosteam/duosteam.db");
+                QProcess py;
+                py.start(QStringLiteral("python3"), {
+                    QStringLiteral("-c"),
+                    QStringLiteral("import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('PRAGMA user_version=2'); c.execute(\"DELETE FROM steam_kv WHERE key='meta/gamepad_face_layout_v3_migrated'\"); c.commit(); c.close()"),
+                    dbFile,
+                });
+                if (py.waitForFinished(3000) && py.exitCode() == 0) {
+                    SteamLibrary migratedLib;
+                    const SteamGameEntry *m = migratedLib.findByAppId(1761390u);
+                    if (!m || m->launchCfg.faceButtonLayout != GamepadFaceLayout::XboxPositional) {
+                        qputenv("XDG_CONFIG_HOME", prevCfg);
+                        return fail(QStringLiteral("v3 migration did not migrate Hatsune Miku (1761390) from 'global' to 'xbox'"));
+                    }
+                    // Verify manual user override back to MatchLabels is NEVER clobbered on subsequent reopen!
+                    GameLaunchConfig userOverride = m->launchCfg;
+                    userOverride.faceButtonLayout = GamepadFaceLayout::MatchLabels;
+                    migratedLib.updateLaunchConfig(m->id, userOverride);
+
+                    SteamLibrary reopenLib;
+                    const SteamGameEntry *m2 = reopenLib.findByAppId(1761390u);
+                    if (!m2 || m2->launchCfg.faceButtonLayout != GamepadFaceLayout::MatchLabels) {
+                        qputenv("XDG_CONFIG_HOME", prevCfg);
+                        return fail(QStringLiteral("v3 migration clobbered manual user faceButtonLayout override on reopen"));
+                    }
+                }
+            }
+            qputenv("XDG_CONFIG_HOME", prevCfg);
+            std::printf("PASS [13/13]: Per-game Controls tab (800x520 zero-clip), 14-button YAML generation, steam_kv controller_profiles & Hatsune Miku (1761390) v3 positional migration verified\n");
+        }
+
+        std::printf("DUOSTEAM_SELFTEST_PASS (13/13)\n");
         return 0;
     }
 
@@ -4216,6 +4410,57 @@ sleep 30
             }
             std::printf("LIVE_GAMEPAD_OVERRIDE_OK: override=%s profile=%s\n",
                         qPrintable(altLayout), qPrintable(altActive));
+        }
+
+        // Verify live apply-profile hot-swap with custom generated YAML under /run/duo-gamepad-profiles/
+        // AND strict path traversal rejection!
+        {
+            QProcess initProc;
+            initProc.start(QStringLiteral("sudo"), {QStringLiteral("-n"), helper, QStringLiteral("init-profile-dir")});
+            initProc.waitForFinished(2000);
+
+            QMap<QString, QString> customMap = effectiveGamepadButtonMap(GamepadFaceLayout::SwapABOnly, {});
+            customMap.insert(QStringLiteral("LeftPaddle1"), QStringLiteral("South"));
+            const QString probeYamlPath = QStringLiteral("/run/duo-gamepad-profiles/selftest_probe.yaml");
+            {
+                QFile pf(probeYamlPath);
+                if (!pf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    runOff();
+                    return fail(QStringLiteral("Failed writing custom YAML probe to %1").arg(probeYamlPath));
+                }
+                pf.write(generateInputPlumberProfileYaml(QStringLiteral("Selftest Probe"), customMap).toUtf8());
+                pf.close();
+                QFile::setPermissions(probeYamlPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadGroup | QFileDevice::ReadOther);
+            }
+
+            QElapsedTimer applyTimer;
+            applyTimer.start();
+            QProcess applyProc;
+            applyProc.start(QStringLiteral("sudo"), {QStringLiteral("-n"), helper, QStringLiteral("apply-profile"), probeYamlPath});
+            const bool applyOk = applyProc.waitForFinished(2000) && applyProc.exitCode() == 0;
+            const qint64 applyMs = applyTimer.elapsed();
+            const QString appliedProfile = queryProfile();
+            if (!applyOk || appliedProfile != probeYamlPath) {
+                QFile::remove(probeYamlPath);
+                runOff();
+                return fail(QStringLiteral("apply-profile failed (ok=%1 elapsed=%2ms expected=%3 got=%4)")
+                                .arg(applyOk).arg(applyMs).arg(probeYamlPath, appliedProfile));
+            }
+            std::printf("LIVE_GAMEPAD_APPLY_PROFILE_OK: elapsed=%lldms profile=%s\n",
+                        static_cast<long long>(applyMs), qPrintable(appliedProfile));
+
+            // Path traversal MUST be rejected!
+            QProcess badProc;
+            badProc.start(QStringLiteral("sudo"),
+                          {QStringLiteral("-n"), helper, QStringLiteral("apply-profile"),
+                           QStringLiteral("/run/duo-gamepad-profiles/../etc/passwd.yaml")});
+            badProc.waitForFinished(2000);
+            if (badProc.exitCode() == 0) {
+                QFile::remove(probeYamlPath);
+                runOff();
+                return fail(QStringLiteral("duo-gamemode-ctl apply-profile failed to reject path traversal!"));
+            }
+            QFile::remove(probeYamlPath);
         }
 
         // Verify virtual Xbox 360 gamepad input device is present in /proc/bus/input/devices

@@ -223,6 +223,12 @@ void applyLedgerDefaultsToLaunchConfig(GameLaunchConfig &cfg, const HardwareTest
         cfg.fpsCap = parseFpsCap(rec.ledgerFpsCap);
     if (!rec.ledgerDrsMode.isEmpty())
         cfg.drsMode = parseDrsMode(rec.ledgerDrsMode);
+    if (!rec.ledgerFaceButtonLayout.isEmpty()) {
+        cfg.faceButtonLayout = parseGamepadFaceLayout(rec.ledgerFaceButtonLayout);
+    } else if (rec.appId == 1761390u && cfg.faceButtonLayout == GamepadFaceLayout::GlobalDefault) {
+        // Hatsune Miku: Project DIVA Mega Mix+ expects PlayStation positional face buttons (South=×, East=○, West=□, North=△)
+        cfg.faceButtonLayout = GamepadFaceLayout::XboxPositional;
+    }
 }
 
 // One-time idempotent SM6125 v2 migration: promotes legacy "dxvk-sarek" defaults to "dxvk"
@@ -353,6 +359,103 @@ void migrateSm6125DefaultsOnceLocked(const Sqlite3Api *api, sqlite3 *db) {
     }
     execSql(api, db, "COMMIT;");
     execSql(api, db, "PRAGMA user_version = 2;");
+}
+
+// One-time idempotent v3 migration: applies bundled hardware_compat_ledger.json faceButtonLayout
+// (and PlayStation positional default "xbox" for Hatsune Miku 1761390) to existing steam_games rows
+// whose launch_cfg_json still uses "global" with no custom button map. Tracked via PRAGMA user_version=3
+// and steam_kv('meta/gamepad_face_layout_v3_migrated') so user overrides are never clobbered.
+void migrateLedgerFaceButtonLayoutsOnce(const Sqlite3Api *api,
+                                        sqlite3 *db,
+                                        QHash<QString, SteamGameEntry> &games,
+                                        const QHash<QString, HardwareTestRecord> &bundledById,
+                                        const QHash<quint32, HardwareTestRecord> &bundledByAppId) {
+    if (!api || !db)
+        return;
+
+    int userVersion = 0;
+    {
+        sqlite3_stmt *raw = nullptr;
+        if (api->prepare_v2(db, "PRAGMA user_version;", -1, &raw, nullptr) == kSqliteOk) {
+            StmtGuard st(api, raw);
+            if (api->step(st.get()) == kSqliteRow)
+                userVersion = api->column_int(st.get(), 0);
+        }
+    }
+    if (userVersion >= 3)
+        return;
+
+    bool alreadyMarked = false;
+    {
+        sqlite3_stmt *raw = nullptr;
+        if (api->prepare_v2(db, "SELECT value FROM steam_kv WHERE key = 'meta/gamepad_face_layout_v3_migrated' LIMIT 1;", -1, &raw, nullptr) == kSqliteOk) {
+            StmtGuard st(api, raw);
+            if (api->step(st.get()) == kSqliteRow && colText(api, st.get(), 0) == QLatin1String("1"))
+                alreadyMarked = true;
+        }
+    }
+    if (alreadyMarked) {
+        execSql(api, db, "PRAGMA user_version = 3;");
+        return;
+    }
+
+    const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+    if (!execSql(api, db, "BEGIN IMMEDIATE;"))
+        return;
+
+    QVector<QPair<QString, QString>> updates;
+    for (auto it = games.begin(); it != games.end(); ++it) {
+        SteamGameEntry &g = it.value();
+        if (g.launchCfg.faceButtonLayout != GamepadFaceLayout::GlobalDefault ||
+            !g.launchCfg.customButtonMap.isEmpty()) {
+            continue;
+        }
+        GamepadFaceLayout target = GamepadFaceLayout::GlobalDefault;
+        if (auto bit = bundledById.constFind(g.id); bit != bundledById.constEnd() && !bit->ledgerFaceButtonLayout.isEmpty()) {
+            target = parseGamepadFaceLayout(bit->ledgerFaceButtonLayout);
+        } else if (g.appId > 0) {
+            if (auto bait = bundledByAppId.constFind(g.appId); bait != bundledByAppId.constEnd() && !bait->ledgerFaceButtonLayout.isEmpty()) {
+                target = parseGamepadFaceLayout(bait->ledgerFaceButtonLayout);
+            }
+        }
+        if (target == GamepadFaceLayout::GlobalDefault && g.appId == 1761390u)
+            target = GamepadFaceLayout::XboxPositional;
+
+        if (target != GamepadFaceLayout::GlobalDefault) {
+            g.launchCfg.faceButtonLayout = target;
+            const QString cfgJson = QString::fromUtf8(QJsonDocument(g.launchCfg.toJson()).toJson(QJsonDocument::Compact));
+            updates.append({g.id, cfgJson});
+        }
+    }
+
+    if (!updates.isEmpty()) {
+        sqlite3_stmt *updRaw = nullptr;
+        if (api->prepare_v2(db, "UPDATE steam_games SET launch_cfg_json = ?1, updated_at = ?2 WHERE id = ?3;", -1, &updRaw, nullptr) == kSqliteOk) {
+            StmtGuard upd(api, updRaw);
+            for (const auto &u : updates) {
+                api->reset(upd.get());
+                api->clear_bindings(upd.get());
+                bindText(api, upd.get(), 1, u.second);
+                api->bind_int64(upd.get(), 2, nowSec);
+                bindText(api, upd.get(), 3, u.first);
+                api->step(upd.get());
+            }
+        }
+    }
+
+    {
+        sqlite3_stmt *markRaw = nullptr;
+        if (api->prepare_v2(db,
+                            "INSERT INTO steam_kv(key, value, updated_at) VALUES('meta/gamepad_face_layout_v3_migrated', '1', ?1) "
+                            "ON CONFLICT(key) DO UPDATE SET value='1', updated_at=excluded.updated_at;",
+                            -1, &markRaw, nullptr) == kSqliteOk) {
+            StmtGuard mark(api, markRaw);
+            api->bind_int64(mark.get(), 1, nowSec);
+            api->step(mark.get());
+        }
+    }
+    execSql(api, db, "COMMIT;");
+    execSql(api, db, "PRAGMA user_version = 3;");
 }
 
 SteamGameEntry readGameRow(const Sqlite3Api *api, sqlite3_stmt *st) {
@@ -867,6 +970,14 @@ bool SteamLibrary::openDatabase() {
     const QString userLedger = configDir() + QStringLiteral("/hardware_compat_ledger.json");
     if (QFileInfo::exists(userLedger))
         loadBundledHardwareLedgerFromJsonFile(userLedger);
+    {
+        std::lock_guard<std::mutex> lock(m_dbMutex);
+        migrateLedgerFaceButtonLayoutsOnce(api,
+                                           static_cast<sqlite3 *>(m_sqlite),
+                                           m_games,
+                                           m_bundledCompatTests,
+                                           m_bundledCompatByAppId);
+    }
     return true;
 }
 
@@ -1128,6 +1239,21 @@ void SteamLibrary::loadAllFromDatabase() {
         saveConfigLocked();
     }
 
+    const QString profilesJson = getKvValue(QStringLiteral("controller_profiles"));
+    if (!profilesJson.isEmpty()) {
+        const QJsonDocument pdoc = QJsonDocument::fromJson(profilesJson.toUtf8());
+        if (pdoc.isArray()) {
+            m_cfg.controllerProfiles.clear();
+            for (const QJsonValue &pv : pdoc.array()) {
+                if (!pv.isObject())
+                    continue;
+                ControllerProfilePreset preset = ControllerProfilePreset::fromJson(pv.toObject());
+                if (!preset.name.isEmpty())
+                    m_cfg.controllerProfiles.append(std::move(preset));
+            }
+        }
+    }
+
     const QString accJson = getKvValue(QStringLiteral("account/state"));
     if (!accJson.isEmpty()) {
         const QJsonDocument doc = QJsonDocument::fromJson(accJson.toUtf8());
@@ -1290,6 +1416,14 @@ bool SteamLibrary::persistGameRowLocked(const SteamGameEntry &g) {
 void SteamLibrary::saveConfigLocked() {
     const QString payload = QString::fromUtf8(QJsonDocument(m_cfg.toJson()).toJson(QJsonDocument::Compact));
     setKvValue(QStringLiteral("config/global"), payload);
+
+    QJsonArray profilesArr;
+    for (const ControllerProfilePreset &preset : m_cfg.controllerProfiles) {
+        if (!preset.name.trimmed().isEmpty())
+            profilesArr.append(preset.toJson());
+    }
+    const QString profilesPayload = QString::fromUtf8(QJsonDocument(profilesArr).toJson(QJsonDocument::Compact));
+    setKvValue(QStringLiteral("controller_profiles"), profilesPayload);
 }
 
 void SteamLibrary::saveAccountLocked() {

@@ -5,6 +5,7 @@
 #include <QByteArray>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QMap>
 #include <QPair>
 #include <QSize>
 #include <QString>
@@ -84,13 +85,17 @@ inline DrsMode parseDrsMode(const QString &s) {
 enum class GamepadFaceLayout {
     GlobalDefault = 0,
     MatchLabels = 1,    // Swaps A<->B & X<->Y to match Retroid Duo Lite printed labels
-    XboxPositional = 2, // 1:1 Xbox 360 thumb positions (Bottom=A, Right=B)
+    XboxPositional = 2, // 1:1 Xbox 360 / PS thumb positions (South=A/×, East=B/○, West=X/□, North=Y/△)
+    SwapABOnly = 3,     // Swaps South<->East (A<->B) only; keeps West & North positional
+    Custom = 4,         // Per-button custom remap map active
 };
 
 inline QString gamepadFaceLayoutKey(GamepadFaceLayout l) {
     switch (l) {
     case GamepadFaceLayout::MatchLabels: return QStringLiteral("labels");
     case GamepadFaceLayout::XboxPositional: return QStringLiteral("xbox");
+    case GamepadFaceLayout::SwapABOnly: return QStringLiteral("swap-ab");
+    case GamepadFaceLayout::Custom: return QStringLiteral("custom");
     case GamepadFaceLayout::GlobalDefault: break;
     }
     return QStringLiteral("global");
@@ -98,8 +103,10 @@ inline QString gamepadFaceLayoutKey(GamepadFaceLayout l) {
 
 inline QString gamepadFaceLayoutLabel(GamepadFaceLayout l) {
     switch (l) {
-    case GamepadFaceLayout::MatchLabels: return QStringLiteral("Match Labels (A/B/X/Y)");
-    case GamepadFaceLayout::XboxPositional: return QStringLiteral("Xbox Positional");
+    case GamepadFaceLayout::MatchLabels: return QStringLiteral("Match Labels (Nintendo A/B/X/Y)");
+    case GamepadFaceLayout::XboxPositional: return QStringLiteral("Positional / PS (× ○ □ △)");
+    case GamepadFaceLayout::SwapABOnly: return QStringLiteral("Swap A↔B Only");
+    case GamepadFaceLayout::Custom: return QStringLiteral("Custom Remap");
     case GamepadFaceLayout::GlobalDefault: break;
     }
     return QStringLiteral("Global Default");
@@ -109,10 +116,302 @@ inline GamepadFaceLayout parseGamepadFaceLayout(const QString &s) {
     const QString low = s.trimmed().toLower();
     if (low == QLatin1String("labels") || low == QLatin1String("nintendo") || low == QLatin1String("retroid"))
         return GamepadFaceLayout::MatchLabels;
-    if (low == QLatin1String("xbox") || low == QLatin1String("positional"))
+    if (low == QLatin1String("xbox") || low == QLatin1String("positional") || low == QLatin1String("ps") ||
+        low == QLatin1String("playstation"))
         return GamepadFaceLayout::XboxPositional;
+    if (low == QLatin1String("swap-ab") || low == QLatin1String("swap_ab") || low == QLatin1String("swapab"))
+        return GamepadFaceLayout::SwapABOnly;
+    if (low == QLatin1String("custom"))
+        return GamepadFaceLayout::Custom;
     return GamepadFaceLayout::GlobalDefault;
 }
+
+// ---------------------------------------------------------------------------
+// Per-Game InputPlumber Button Remapping & Reusable Controller Profiles
+// ---------------------------------------------------------------------------
+struct RemappableButtonSpec {
+    QString key;            // Canonical logical key (e.g. "South", "LeftTrigger", "LeftPaddle1")
+    QString physicalSource; // InputPlumber source_event button/trigger name (e.g. "LeftTop" for L-Paddle)
+    QString displayLabel;   // Touch UI label (e.g. "South (B / ×)")
+    bool isTrigger = false; // True for analog triggers (trigger: { name: ... } in InputPlumber YAML)
+    QString defaultTarget;  // Positional 1:1 target button/trigger name
+};
+
+struct InputPlumberTargetSpec {
+    QString key;          // Standard InputPlumber target button/trigger name or "Disabled"
+    QString displayLabel; // Friendly touch UI combo label
+    bool isTrigger = false;
+};
+
+inline const QVector<RemappableButtonSpec> &remappableGamepadButtons() {
+    static const QVector<RemappableButtonSpec> kSpecs = {
+        {QStringLiteral("South"),        QStringLiteral("South"),        QStringLiteral("South (B / ×)"),      false, QStringLiteral("South")},
+        {QStringLiteral("East"),         QStringLiteral("East"),         QStringLiteral("East (A / ○)"),       false, QStringLiteral("East")},
+        {QStringLiteral("West"),         QStringLiteral("West"),         QStringLiteral("West (Y / □)"),       false, QStringLiteral("West")},
+        {QStringLiteral("North"),        QStringLiteral("North"),        QStringLiteral("North (X / △)"),      false, QStringLiteral("North")},
+        {QStringLiteral("LeftBumper"),   QStringLiteral("LeftBumper"),   QStringLiteral("L1 (LB)"),            false, QStringLiteral("LeftBumper")},
+        {QStringLiteral("RightBumper"),  QStringLiteral("RightBumper"),  QStringLiteral("R1 (RB)"),            false, QStringLiteral("RightBumper")},
+        {QStringLiteral("LeftTrigger"),  QStringLiteral("LeftTrigger"),  QStringLiteral("L2 (LT)"),            true,  QStringLiteral("LeftTrigger")},
+        {QStringLiteral("RightTrigger"), QStringLiteral("RightTrigger"), QStringLiteral("R2 (RT)"),            true,  QStringLiteral("RightTrigger")},
+        {QStringLiteral("LeftStick"),    QStringLiteral("LeftStick"),    QStringLiteral("L3 (Left Stick)"),    false, QStringLiteral("LeftStick")},
+        {QStringLiteral("RightStick"),   QStringLiteral("RightStick"),   QStringLiteral("R3 (Right Stick)"),   false, QStringLiteral("RightStick")},
+        {QStringLiteral("Select"),       QStringLiteral("Select"),       QStringLiteral("Select"),             false, QStringLiteral("Select")},
+        {QStringLiteral("Start"),        QStringLiteral("Start"),        QStringLiteral("Start"),              false, QStringLiteral("Start")},
+        {QStringLiteral("LeftPaddle1"),  QStringLiteral("LeftTop"),      QStringLiteral("L-Paddle"),           false, QStringLiteral("LeftPaddle1")},
+        {QStringLiteral("RightPaddle1"), QStringLiteral("RightTop"),     QStringLiteral("R-Paddle"),           false, QStringLiteral("RightPaddle1")},
+    };
+    return kSpecs;
+}
+
+inline const QVector<InputPlumberTargetSpec> &inputPlumberTargetButtons() {
+    static const QVector<InputPlumberTargetSpec> kTargets = {
+        {QStringLiteral("South"),        QStringLiteral("South (A / ×)"),   false},
+        {QStringLiteral("East"),         QStringLiteral("East (B / ○)"),    false},
+        {QStringLiteral("West"),         QStringLiteral("West (X / □)"),    false},
+        {QStringLiteral("North"),        QStringLiteral("North (Y / △)"),   false},
+        {QStringLiteral("LeftBumper"),   QStringLiteral("L1 (LB)"),         false},
+        {QStringLiteral("RightBumper"),  QStringLiteral("R1 (RB)"),         false},
+        {QStringLiteral("LeftTrigger"),  QStringLiteral("L2 (LT)"),         true},
+        {QStringLiteral("RightTrigger"), QStringLiteral("R2 (RT)"),         true},
+        {QStringLiteral("LeftStick"),    QStringLiteral("L3 (L-Stick)"),    false},
+        {QStringLiteral("RightStick"),   QStringLiteral("R3 (R-Stick)"),    false},
+        {QStringLiteral("Select"),       QStringLiteral("Select"),          false},
+        {QStringLiteral("Start"),        QStringLiteral("Start"),           false},
+        {QStringLiteral("LeftPaddle1"),  QStringLiteral("L-Paddle"),        false},
+        {QStringLiteral("RightPaddle1"), QStringLiteral("R-Paddle"),        false},
+        {QStringLiteral("Guide"),        QStringLiteral("Guide"),           false},
+        {QStringLiteral("DPadUp"),       QStringLiteral("D-Pad Up"),        false},
+        {QStringLiteral("DPadDown"),     QStringLiteral("D-Pad Down"),      false},
+        {QStringLiteral("DPadLeft"),     QStringLiteral("D-Pad Left"),      false},
+        {QStringLiteral("DPadRight"),    QStringLiteral("D-Pad Right"),     false},
+        {QStringLiteral("Disabled"),     QStringLiteral("Disabled"),        false},
+    };
+    return kTargets;
+}
+
+inline bool isValidInputPlumberTarget(const QString &name) {
+    for (const auto &t : inputPlumberTargetButtons()) {
+        if (t.key == name)
+            return true;
+    }
+    return false;
+}
+
+inline bool isInputPlumberTriggerName(const QString &name) {
+    return name == QLatin1String("LeftTrigger") || name == QLatin1String("RightTrigger");
+}
+
+inline QMap<QString, QString> effectiveGamepadButtonMap(GamepadFaceLayout layout,
+                                                        const QMap<QString, QString> &customMap,
+                                                        const QString &globalLayoutKey = QStringLiteral("labels")) {
+    QMap<QString, QString> eff;
+    for (const auto &sp : remappableGamepadButtons())
+        eff.insert(sp.key, sp.defaultTarget);
+
+    GamepadFaceLayout resolved = layout;
+    if (resolved == GamepadFaceLayout::GlobalDefault) {
+        const QString low = globalLayoutKey.trimmed().toLower();
+        resolved = (low == QLatin1String("xbox") || low == QLatin1String("positional"))
+                       ? GamepadFaceLayout::XboxPositional
+                       : GamepadFaceLayout::MatchLabels;
+    }
+
+    if (resolved == GamepadFaceLayout::MatchLabels) {
+        eff.insert(QStringLiteral("South"), QStringLiteral("East"));
+        eff.insert(QStringLiteral("East"), QStringLiteral("South"));
+        eff.insert(QStringLiteral("North"), QStringLiteral("West"));
+        eff.insert(QStringLiteral("West"), QStringLiteral("North"));
+    } else if (resolved == GamepadFaceLayout::SwapABOnly) {
+        eff.insert(QStringLiteral("South"), QStringLiteral("East"));
+        eff.insert(QStringLiteral("East"), QStringLiteral("South"));
+    }
+
+    for (auto it = customMap.cbegin(); it != customMap.cend(); ++it) {
+        if (eff.contains(it.key()) && isValidInputPlumberTarget(it.value()))
+            eff.insert(it.key(), it.value());
+    }
+    return eff;
+}
+
+inline QString sanitizeYamlScalar(const QString &raw) {
+    QString out;
+    out.reserve(raw.size());
+    for (const QChar c : raw) {
+        if (c.isLetterOrNumber() || c == QLatin1Char(' ') || c == QLatin1Char('-') ||
+            c == QLatin1Char('_') || c == QLatin1Char('(') || c == QLatin1Char(')')) {
+            out.append(c);
+        }
+    }
+    out = out.trimmed();
+    return out.isEmpty() ? QStringLiteral("DuoSteam Custom") : out.left(64);
+}
+
+inline QString generateInputPlumberProfileYaml(const QString &profileName,
+                                               const QMap<QString, QString> &effectiveMap) {
+    QString yaml;
+    yaml.reserve(4096);
+    yaml += QStringLiteral("# Auto-generated by DuoSteam On-The-Fly Per-Game Controls\n");
+    yaml += QStringLiteral("version: 1\n");
+    yaml += QStringLiteral("kind: DeviceProfile\n");
+    yaml += QStringLiteral("name: %1\n").arg(sanitizeYamlScalar(profileName));
+    yaml += QStringLiteral("mapping:\n");
+
+    // Preserve system Guide, Screenshot, and hardware volume/brightness dials untouched
+    yaml += QStringLiteral(
+        "  - name: Keyboard\n"
+        "    source_event:\n"
+        "      gamepad:\n"
+        "        button: Keyboard\n"
+        "    target_events:\n"
+        "      - gamepad:\n"
+        "          button: Guide\n"
+        "  - name: QuickAccess2\n"
+        "    source_event:\n"
+        "      gamepad:\n"
+        "        button: QuickAccess2\n"
+        "    target_events:\n"
+        "      - gamepad:\n"
+        "          button: Screenshot\n"
+        "  - name: Left Dial Counter-clockwise\n"
+        "    source_event:\n"
+        "      gamepad:\n"
+        "        dial:\n"
+        "          name: LeftStickDial\n"
+        "          direction: counter-clockwise\n"
+        "    target_events:\n"
+        "      - keyboard: KeyVolumeDown\n"
+        "  - name: Left Dial Clockwise\n"
+        "    source_event:\n"
+        "      gamepad:\n"
+        "        dial:\n"
+        "          name: LeftStickDial\n"
+        "          direction: clockwise\n"
+        "    target_events:\n"
+        "      - keyboard: KeyVolumeUp\n"
+        "  - name: Right Dial Counter-clockwise\n"
+        "    source_event:\n"
+        "      gamepad:\n"
+        "        dial:\n"
+        "          name: RightStickDial\n"
+        "          direction: counter-clockwise\n"
+        "    target_events:\n"
+        "      - keyboard: KeyBrightnessDown\n"
+        "  - name: Right Dial Clockwise\n"
+        "    source_event:\n"
+        "      gamepad:\n"
+        "        dial:\n"
+        "          name: RightStickDial\n"
+        "          direction: clockwise\n"
+        "    target_events:\n"
+        "      - keyboard: KeyBrightnessUp\n");
+
+    // Emit all 14 remappable buttons & triggers (handles button<->trigger and Disabled cleanly!)
+    for (const auto &sp : remappableGamepadButtons()) {
+        const QString target = effectiveMap.value(sp.key, sp.defaultTarget);
+        const QString safeTarget = isValidInputPlumberTarget(target) ? target : sp.defaultTarget;
+        yaml += QStringLiteral("  - name: Remap %1\n").arg(sp.key);
+        yaml += QStringLiteral("    source_event:\n      gamepad:\n");
+        if (sp.isTrigger) {
+            yaml += QStringLiteral("        trigger:\n          name: %1\n").arg(sp.physicalSource);
+        } else {
+            yaml += QStringLiteral("        button: %1\n").arg(sp.physicalSource);
+        }
+        if (safeTarget == QLatin1String("Disabled")) {
+            yaml += QStringLiteral("    target_events: []\n");
+        } else if (isInputPlumberTriggerName(safeTarget)) {
+            yaml += QStringLiteral("    target_events:\n      - gamepad:\n          trigger:\n            name: %1\n")
+                        .arg(safeTarget);
+        } else {
+            yaml += QStringLiteral("    target_events:\n      - gamepad:\n          button: %1\n")
+                        .arg(safeTarget);
+        }
+    }
+
+    // Preserve D-Pad and Analog Sticks 1:1
+    yaml += QStringLiteral(
+        "  - name: Pure DPad Up\n"
+        "    source_event:\n"
+        "      gamepad:\n"
+        "        button: DPadUp\n"
+        "    target_events:\n"
+        "      - gamepad:\n"
+        "          button: DPadUp\n"
+        "  - name: Pure DPad Down\n"
+        "    source_event:\n"
+        "      gamepad:\n"
+        "        button: DPadDown\n"
+        "    target_events:\n"
+        "      - gamepad:\n"
+        "          button: DPadDown\n"
+        "  - name: Pure DPad Left\n"
+        "    source_event:\n"
+        "      gamepad:\n"
+        "        button: DPadLeft\n"
+        "    target_events:\n"
+        "      - gamepad:\n"
+        "          button: DPadLeft\n"
+        "  - name: Pure DPad Right\n"
+        "    source_event:\n"
+        "      gamepad:\n"
+        "        button: DPadRight\n"
+        "    target_events:\n"
+        "      - gamepad:\n"
+        "          button: DPadRight\n"
+        "  - name: Pure Left Stick\n"
+        "    source_event:\n"
+        "      gamepad:\n"
+        "        axis:\n"
+        "          name: LeftStick\n"
+        "    target_events:\n"
+        "      - gamepad:\n"
+        "          axis:\n"
+        "            name: LeftStick\n"
+        "  - name: Pure Right Stick\n"
+        "    source_event:\n"
+        "      gamepad:\n"
+        "        axis:\n"
+        "          name: RightStick\n"
+        "    target_events:\n"
+        "      - gamepad:\n"
+        "          axis:\n"
+        "            name: RightStick\n");
+    return yaml;
+}
+
+struct ControllerProfilePreset {
+    QString name;
+    GamepadFaceLayout faceButtonLayout = GamepadFaceLayout::XboxPositional;
+    QMap<QString, QString> buttonMap;
+    qint64 updatedEpochMs = 0;
+
+    QJsonObject toJson() const {
+        QJsonObject o;
+        o.insert(QStringLiteral("name"), name);
+        o.insert(QStringLiteral("faceButtonLayout"), gamepadFaceLayoutKey(faceButtonLayout));
+        QJsonObject mapObj;
+        for (auto it = buttonMap.cbegin(); it != buttonMap.cend(); ++it) {
+            if (isValidInputPlumberTarget(it.value()))
+                mapObj.insert(it.key(), it.value());
+        }
+        o.insert(QStringLiteral("buttonMap"), mapObj);
+        o.insert(QStringLiteral("updatedEpochMs"), updatedEpochMs);
+        return o;
+    }
+
+    static ControllerProfilePreset fromJson(const QJsonObject &o) {
+        ControllerProfilePreset p;
+        p.name = o.value(QStringLiteral("name")).toString().trimmed();
+        p.faceButtonLayout = parseGamepadFaceLayout(o.value(QStringLiteral("faceButtonLayout")).toString(QStringLiteral("xbox")));
+        const QJsonObject mapObj = o.value(QStringLiteral("buttonMap")).toObject();
+        for (auto it = mapObj.constBegin(); it != mapObj.constEnd(); ++it) {
+            const QString target = it.value().toString().trimmed();
+            if (isValidInputPlumberTarget(target))
+                p.buttonMap.insert(it.key(), target);
+        }
+        p.updatedEpochMs = o.value(QStringLiteral("updatedEpochMs")).toVariant().toLongLong();
+        return p;
+    }
+};
 
 enum class CompatTestStatus {
     Untested = 0,
@@ -600,6 +899,8 @@ struct HardwareTestRecord {
     QString ledgerSteamMode;
     int ledgerFpsCap = -1;
     QString ledgerDrsMode;
+    QString ledgerFaceButtonLayout;
+    QString ledgerRenderScale;
 
     bool isTested() const {
         return status != CompatTestStatus::Untested &&
@@ -695,6 +996,17 @@ struct HardwareTestRecord {
         if (o.contains(QStringLiteral("fpsCap")) && o.value(QStringLiteral("fpsCap")).isDouble())
             r.ledgerFpsCap = o.value(QStringLiteral("fpsCap")).toInt(-1);
         r.ledgerDrsMode = o.value(QStringLiteral("drsMode")).toString().trimmed();
+        r.ledgerFaceButtonLayout = o.value(QStringLiteral("faceButtonLayout")).toString().trimmed();
+        if (o.contains(QStringLiteral("renderScale"))) {
+            const QJsonValue rs = o.value(QStringLiteral("renderScale"));
+            if (rs.isDouble()) {
+                const double v = rs.toDouble(0.0);
+                if (v > 0.1 && v <= 2.0)
+                    r.ledgerRenderScale = QString::number(v, 'g', 4);
+            } else if (rs.isString()) {
+                r.ledgerRenderScale = rs.toString().trimmed();
+            }
+        }
         return r;
     }
 };
@@ -865,6 +1177,8 @@ struct GameLaunchConfig {
     DrsMode drsMode = DrsMode::Off;
     SteamMode steamMode = SteamMode::LowRamShim;
     GamepadFaceLayout faceButtonLayout = GamepadFaceLayout::GlobalDefault;
+    QMap<QString, QString> customButtonMap;
+    QString controllerProfileName;
     bool pinA73BigCores = true;
     bool shaderDynarecCache = true;
     bool mangohudEnabled = true;
@@ -885,6 +1199,17 @@ struct GameLaunchConfig {
         o.insert(QStringLiteral("drsMode"), drsModeKey(drsMode));
         o.insert(QStringLiteral("steamMode"), steamModeKey(steamMode));
         o.insert(QStringLiteral("faceButtonLayout"), gamepadFaceLayoutKey(faceButtonLayout));
+        if (!customButtonMap.isEmpty()) {
+            QJsonObject bmObj;
+            for (auto it = customButtonMap.cbegin(); it != customButtonMap.cend(); ++it) {
+                if (isValidInputPlumberTarget(it.value()))
+                    bmObj.insert(it.key(), it.value());
+            }
+            if (!bmObj.isEmpty())
+                o.insert(QStringLiteral("customButtonMap"), bmObj);
+        }
+        if (!controllerProfileName.trimmed().isEmpty())
+            o.insert(QStringLiteral("controllerProfileName"), controllerProfileName.trimmed());
         o.insert(QStringLiteral("pinA73BigCores"), pinA73BigCores);
         o.insert(QStringLiteral("shaderDynarecCache"), shaderDynarecCache);
         o.insert(QStringLiteral("mangohudEnabled"), mangohudEnabled);
@@ -915,6 +1240,15 @@ struct GameLaunchConfig {
             c.steamMode = parseSteamMode(o.value(QStringLiteral("steamMode")).toString());
         if (o.contains(QStringLiteral("faceButtonLayout")))
             c.faceButtonLayout = parseGamepadFaceLayout(o.value(QStringLiteral("faceButtonLayout")).toString());
+        if (o.value(QStringLiteral("customButtonMap")).isObject()) {
+            const QJsonObject bmObj = o.value(QStringLiteral("customButtonMap")).toObject();
+            for (auto it = bmObj.constBegin(); it != bmObj.constEnd(); ++it) {
+                const QString target = it.value().toString().trimmed();
+                if (isValidInputPlumberTarget(target))
+                    c.customButtonMap.insert(it.key(), target);
+            }
+        }
+        c.controllerProfileName = o.value(QStringLiteral("controllerProfileName")).toString().trimmed();
         c.pinA73BigCores = o.value(QStringLiteral("pinA73BigCores")).toBool(true);
         c.shaderDynarecCache = o.value(QStringLiteral("shaderDynarecCache")).toBool(true);
         c.mangohudEnabled = o.value(QStringLiteral("mangohudEnabled")).toBool(true);
@@ -1153,6 +1487,7 @@ struct DuoSteamConfig {
     bool telemetryShowCpu = true;
     bool telemetryShowGpu = true;
     bool telemetryShowMemory = true;
+    QVector<ControllerProfilePreset> controllerProfiles;
     GameLaunchConfig globalDefaultLaunch;
 
     bool darkTheme() const { return themeMode.compare(QLatin1String("soft_dark"), Qt::CaseInsensitive) != 0; }

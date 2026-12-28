@@ -2643,6 +2643,7 @@ void SteamDeckWindow::ensureMainShellBuilt() {
     m_header->addTab(TabDownloads, QStringLiteral("Downloads"));
     m_header->addTab(TabSettings, QStringLiteral("Settings"));
     m_header->addTab(TabInGameTelemetry, QStringLiteral("Telemetry"));
+    m_header->addTab(TabInGameControls, QStringLiteral("Controls"));
     m_header->addTab(TabInGameTrackpad, QStringLiteral("Trackpad"));
     // Theme toggle lives strictly inside Settings — ZERO theme button in the top navigation bar!
     m_header->setThemeButtonVisible(false);
@@ -2658,13 +2659,13 @@ void SteamDeckWindow::ensureMainShellBuilt() {
     shellLay->addWidget(m_header);
 
     m_tabStack = new QStackedWidget(m_mainShellPage);
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 7; ++i) {
         m_tabPlaceholders[i] = new QWidget(m_tabStack);
         m_tabStack->addWidget(m_tabPlaceholders[i]);
     }
     shellLay->addWidget(m_tabStack, 1);
 
-    // Hydrate Library tab immediately; defer Config/Downloads/Settings/Telemetry/Trackpad until first visit!
+    // Hydrate Library tab immediately; defer Config/Downloads/Settings/Telemetry/Controls/Trackpad until first visit!
     ensureTabBuilt(TabLibrary);
     updateHeaderMode();
     updateHeaderClock();
@@ -2674,7 +2675,7 @@ void SteamDeckWindow::ensureMainShellBuilt() {
 
 void SteamDeckWindow::ensureTabBuilt(DeckTab tab) {
     const int idx = static_cast<int>(tab);
-    if (idx < 0 || idx >= 6 || m_tabBuilt[idx] || !m_tabStack)
+    if (idx < 0 || idx >= 7 || m_tabBuilt[idx] || !m_tabStack)
         return;
 
     QWidget *pane = nullptr;
@@ -2684,6 +2685,7 @@ void SteamDeckWindow::ensureTabBuilt(DeckTab tab) {
     case TabDownloads:       pane = createDownloadsPane(); break;
     case TabSettings:        pane = createSettingsPane(); break;
     case TabInGameTelemetry: pane = createInGameTelemetryPane(); break;
+    case TabInGameControls:  pane = createInGameControlsPane(); break;
     case TabInGameTrackpad:  pane = createInGameTrackpadPane(); break;
     }
     if (!pane)
@@ -3233,7 +3235,9 @@ QWidget *SteamDeckWindow::createTuningPane() {
     m_faceLayoutCombo = addComboField(3, 1, QStringLiteral("FACE BUTTONS"),
                                       {gamepadFaceLayoutLabel(GamepadFaceLayout::GlobalDefault),
                                        gamepadFaceLayoutLabel(GamepadFaceLayout::MatchLabels),
-                                       gamepadFaceLayoutLabel(GamepadFaceLayout::XboxPositional)});
+                                       gamepadFaceLayoutLabel(GamepadFaceLayout::XboxPositional),
+                                       gamepadFaceLayoutLabel(GamepadFaceLayout::SwapABOnly),
+                                       gamepadFaceLayoutLabel(GamepadFaceLayout::Custom)});
 
     scLay->addWidget(gridCard);
 
@@ -3472,8 +3476,14 @@ QWidget *SteamDeckWindow::createTuningPane() {
                     def.fpsCap = parseFpsCap(rec.ledgerFpsCap);
                 if (!rec.ledgerDrsMode.isEmpty())
                     def.drsMode = parseDrsMode(rec.ledgerDrsMode);
+                if (!rec.ledgerFaceButtonLayout.isEmpty())
+                    def.faceButtonLayout = parseGamepadFaceLayout(rec.ledgerFaceButtonLayout);
             }
+            if (g->appId == 1761390u && def.faceButtonLayout == GamepadFaceLayout::GlobalDefault)
+                def.faceButtonLayout = GamepadFaceLayout::XboxPositional;
         }
+        def.customButtonMap.clear();
+        def.controllerProfileName.clear();
         m_lib->updateLaunchConfig(m_selectedGameId, def);
         refreshTuningFields();
         onSelectedGameChanged();
@@ -4113,7 +4123,7 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
     bannerRow->addWidget(m_telLogsBtn);
     lay->addLayout(bannerRow);
 
-    // Row 6: Bottom Action Strip
+    // Row 6: Bottom Action Strip (clean 2-button bar — zero redundant Trackpad jump button!)
     auto *actRow = new QHBoxLayout();
     actRow->setSpacing(8);
 
@@ -4122,14 +4132,6 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
     m_darkTrackpadBtn->setMaximumHeight(44);
     connect(m_darkTrackpadBtn, &QPushButton::clicked, this, &SteamDeckWindow::activateDarkTrackpad);
 
-    m_jumpTrackpadBtn = new QPushButton(QStringLiteral("Trackpad"), w);
-    m_jumpTrackpadBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    m_jumpTrackpadBtn->setMinimumHeight(42);
-    m_jumpTrackpadBtn->setMaximumHeight(44);
-    connect(m_jumpTrackpadBtn, &QPushButton::clicked, this, [this]() {
-        setActiveTab(TabInGameTrackpad);
-    });
-
     m_forceExitBtn = new QPushButton(QStringLiteral("Exit Game"), w);
     m_forceExitBtn->setObjectName(QStringLiteral("DangerButton"));
     m_forceExitBtn->setMinimumHeight(42);
@@ -4137,11 +4139,205 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
     connect(m_forceExitBtn, &QPushButton::clicked, this, &SteamDeckWindow::forceExitGame);
 
     actRow->addWidget(m_darkTrackpadBtn, 1);
-    actRow->addWidget(m_jumpTrackpadBtn, 1);
     actRow->addWidget(m_forceExitBtn, 1);
     lay->addLayout(actRow);
 
     applyTelemetryVisibility();
+    return w;
+}
+
+// ---------------------------------------------------------------------------
+// Tab 5: In-Game On-The-Fly Per-Game Controls & Button Remapping Pane
+//   Fits cleanly inside DP-1 800x520 (784x454 usable) with zero clipping!
+// ---------------------------------------------------------------------------
+
+QWidget *SteamDeckWindow::createInGameControlsPane() {
+    auto *w = new QWidget(this);
+    auto *lay = new QVBoxLayout(w);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(6);
+
+    // Row 1: Active Game/Profile Status Pill + Saved Named Presets Dropdown + Save as Preset
+    auto *topRow = new QHBoxLayout();
+    topRow->setSpacing(6);
+
+    m_ctrlStatusLabel = new QLabel(QStringLiteral("🎮 Controls · Global Default"), w);
+    m_ctrlStatusLabel->setStyleSheet(QStringLiteral(
+        "color: #66C0F4; background: #0B1220; border: 1px solid #1E3A5F; border-radius: 9px;"
+        "padding: 5px 10px; font-size: 11px; font-weight: 800;"));
+    m_ctrlStatusLabel->setMinimumHeight(34);
+    m_ctrlStatusLabel->setMaximumHeight(36);
+    m_ctrlStatusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+
+    m_ctrlSavedProfileCombo = new QComboBox(w);
+    m_ctrlSavedProfileCombo->setMinimumWidth(168);
+    m_ctrlSavedProfileCombo->setMaximumWidth(210);
+    m_ctrlSavedProfileCombo->setMinimumHeight(34);
+    m_ctrlSavedProfileCombo->setMaximumHeight(36);
+    m_ctrlSavedProfileCombo->setStyleSheet(QStringLiteral(
+        "QComboBox { padding: 3px 8px; font-size: 11px; font-weight: 700; }"
+        "QComboBox::drop-down { width: 22px; }"));
+    duoshared::enableTouchCombo(m_ctrlSavedProfileCombo);
+    connect(m_ctrlSavedProfileCombo, QOverload<int>::of(&QComboBox::activated), this, [this](int idx) {
+        if (m_ctrlSyncingUi || !m_lib || idx <= 0)
+            return;
+        const QString presetName = m_ctrlSavedProfileCombo->itemData(idx).toString();
+        if (presetName.isEmpty())
+            return;
+        for (const ControllerProfilePreset &p : m_lib->config().controllerProfiles) {
+            if (p.name.compare(presetName, Qt::CaseInsensitive) == 0) {
+                m_ctrlDraftLayout = p.faceButtonLayout;
+                m_ctrlDraftCustomMap = p.buttonMap;
+                m_ctrlDraftProfileName = p.name;
+                syncControlsGridFromDraft();
+                applyControlsLive(true);
+                break;
+            }
+        }
+    });
+
+    m_ctrlSavePresetBtn = new QPushButton(QStringLiteral("Save Preset"), w);
+    m_ctrlSavePresetBtn->setMinimumHeight(34);
+    m_ctrlSavePresetBtn->setMaximumHeight(36);
+    m_ctrlSavePresetBtn->setStyleSheet(QStringLiteral("padding: 3px 10px; font-size: 11px; font-weight: 700;"));
+    connect(m_ctrlSavePresetBtn, &QPushButton::clicked, this, &SteamDeckWindow::openSaveControllerPresetDialog);
+
+    topRow->addWidget(m_ctrlStatusLabel, 1);
+    topRow->addWidget(m_ctrlSavedProfileCombo);
+    topRow->addWidget(m_ctrlSavePresetBtn);
+    lay->addLayout(topRow);
+
+    // Row 2: 1-Tap Quick Presets Strip (hot-swaps InputPlumber live!)
+    auto *presetCard = new QFrame(w);
+    presetCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *pRow = new QHBoxLayout(presetCard);
+    pRow->setContentsMargins(8, 4, 8, 4);
+    pRow->setSpacing(6);
+
+    auto makePresetBtn = [&](const QString &label, GamepadFaceLayout layout) {
+        auto *btn = new QPushButton(label, presetCard);
+        btn->setCheckable(true);
+        btn->setMinimumHeight(34);
+        btn->setMaximumHeight(36);
+        btn->setStyleSheet(QStringLiteral("padding: 2px 6px; font-size: 11px; font-weight: 700;"));
+        connect(btn, &QPushButton::clicked, this, [this, layout]() {
+            resetInGameIdleTimer();
+            if (m_lib && m_lib->config().hapticsEnabled)
+                duoshared::DuoHaptics::instance().playTick();
+            applyControlsQuickPreset(layout, true);
+        });
+        return btn;
+    };
+
+    m_ctrlPresetGlobalBtn = makePresetBtn(QStringLiteral("Global Default"), GamepadFaceLayout::GlobalDefault);
+    m_ctrlPresetLabelsBtn = makePresetBtn(QStringLiteral("Match Labels (A/B/X/Y)"), GamepadFaceLayout::MatchLabels);
+    m_ctrlPresetXboxBtn = makePresetBtn(QStringLiteral("Positional / PS (×○□△)"), GamepadFaceLayout::XboxPositional);
+    m_ctrlPresetSwapABBtn = makePresetBtn(QStringLiteral("Swap A↔B Only"), GamepadFaceLayout::SwapABOnly);
+
+    pRow->addWidget(m_ctrlPresetGlobalBtn, 2);
+    pRow->addWidget(m_ctrlPresetLabelsBtn, 3);
+    pRow->addWidget(m_ctrlPresetXboxBtn, 3);
+    pRow->addWidget(m_ctrlPresetSwapABBtn, 2);
+    lay->addWidget(presetCard);
+
+    // Row 3: Compact Touch-Scrollable 2-Column Per-Button Remap Grid (all 14 buttons!)
+    auto *scroll = new QScrollArea(w);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    duoshared::enableTouchScroll(scroll);
+
+    auto *gridCard = new QFrame(scroll);
+    gridCard->setObjectName(QStringLiteral("CardFrame"));
+    auto *grid = new QGridLayout(gridCard);
+    grid->setContentsMargins(8, 6, 8, 6);
+    grid->setHorizontalSpacing(12);
+    grid->setVerticalSpacing(5);
+
+    const auto &specs = remappableGamepadButtons();
+    const auto &targets = inputPlumberTargetButtons();
+    m_ctrlButtonCombos.clear();
+    m_ctrlButtonLabels.clear();
+
+    for (int i = 0; i < specs.size(); ++i) {
+        const auto &sp = specs.at(i);
+        const int row = i / 2;
+        const int col = (i % 2) * 2;
+
+        auto *lbl = new QLabel(sp.displayLabel, gridCard);
+        lbl->setFixedWidth(114);
+        lbl->setStyleSheet(QStringLiteral("color: #E2E8F0; font-size: 11px; font-weight: 700;"));
+
+        auto *cb = new QComboBox(gridCard);
+        cb->setMinimumHeight(34);
+        cb->setMaximumHeight(36);
+        cb->setStyleSheet(QStringLiteral(
+            "QComboBox { padding: 3px 8px; font-size: 11px; font-weight: 700; }"
+            "QComboBox::drop-down { width: 22px; }"));
+        for (const auto &t : targets)
+            cb->addItem(t.displayLabel, t.key);
+        duoshared::enableTouchCombo(cb);
+
+        connect(cb, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
+            if (m_ctrlSyncingUi)
+                return;
+            resetInGameIdleTimer();
+            readControlsDraftFromGrid();
+            syncControlsGridFromDraft();
+        });
+
+        grid->addWidget(lbl, row, col);
+        grid->addWidget(cb, row, col + 1);
+        m_ctrlButtonLabels.insert(sp.key, lbl);
+        m_ctrlButtonCombos.insert(sp.key, cb);
+    }
+    grid->setColumnStretch(1, 1);
+    grid->setColumnStretch(3, 1);
+
+    scroll->setWidget(gridCard);
+    lay->addWidget(scroll, 1);
+
+    // Row 4: Pinned Bottom Action Strip (Apply Live | Save for Game | Reset)
+    auto *actRow = new QHBoxLayout();
+    actRow->setSpacing(8);
+
+    m_ctrlApplyLiveBtn = new QPushButton(QStringLiteral("⚡ Apply Live"), w);
+    m_ctrlApplyLiveBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    m_ctrlApplyLiveBtn->setMinimumHeight(40);
+    m_ctrlApplyLiveBtn->setMaximumHeight(42);
+    connect(m_ctrlApplyLiveBtn, &QPushButton::clicked, this, [this]() {
+        resetInGameIdleTimer();
+        if (m_lib && m_lib->config().hapticsEnabled)
+            duoshared::DuoHaptics::instance().playTick();
+        applyControlsLive(true);
+    });
+
+    m_ctrlSaveGameBtn = new QPushButton(QStringLiteral("💾 Save for Game"), w);
+    m_ctrlSaveGameBtn->setMinimumHeight(40);
+    m_ctrlSaveGameBtn->setMaximumHeight(42);
+    connect(m_ctrlSaveGameBtn, &QPushButton::clicked, this, [this]() {
+        resetInGameIdleTimer();
+        if (m_lib && m_lib->config().hapticsEnabled)
+            duoshared::DuoHaptics::instance().playTick();
+        saveControlsForCurrentGame();
+    });
+
+    m_ctrlResetBtn = new QPushButton(QStringLiteral("↺ Reset"), w);
+    m_ctrlResetBtn->setMinimumHeight(40);
+    m_ctrlResetBtn->setMaximumHeight(42);
+    connect(m_ctrlResetBtn, &QPushButton::clicked, this, [this]() {
+        resetInGameIdleTimer();
+        if (m_lib && m_lib->config().hapticsEnabled)
+            duoshared::DuoHaptics::instance().playTick();
+        resetControlsForCurrentGame();
+    });
+
+    actRow->addWidget(m_ctrlApplyLiveBtn, 2);
+    actRow->addWidget(m_ctrlSaveGameBtn, 2);
+    actRow->addWidget(m_ctrlResetBtn, 1);
+    lay->addLayout(actRow);
+
+    refreshControlsPane();
     return w;
 }
 
@@ -4372,6 +4568,7 @@ void SteamDeckWindow::updateHeaderMode() {
     m_header->setTabVisible(TabDownloads, !running);
     m_header->setTabVisible(TabSettings, !running);
     m_header->setTabVisible(TabInGameTelemetry, running);
+    m_header->setTabVisible(TabInGameControls, running);
     m_header->setTabVisible(TabInGameTrackpad, running);
 }
 
@@ -4398,6 +4595,8 @@ void SteamDeckWindow::setActiveTab(DeckTab tab) {
         refreshSettingsUi();
     else if (tab == TabInGameTelemetry)
         updateLiveTelemetry();
+    else if (tab == TabInGameControls)
+        refreshControlsPane();
 
     updateTelemetryTimerGating();
 }
@@ -4951,8 +5150,13 @@ void SteamDeckWindow::saveCurrentTuningFromUi(bool launchAfter) {
         cfg.windowMode = static_cast<WindowMode>(std::max(0, m_windowModeCombo->currentIndex()));
     cfg.fpsCap = static_cast<FpsCap>(std::max(0, m_fpsCombo->currentIndex()));
     cfg.steamMode = static_cast<SteamMode>(std::max(0, m_steamModeCombo->currentIndex()));
-    if (m_faceLayoutCombo)
+    if (m_faceLayoutCombo) {
         cfg.faceButtonLayout = static_cast<GamepadFaceLayout>(std::max(0, m_faceLayoutCombo->currentIndex()));
+        if (cfg.faceButtonLayout != GamepadFaceLayout::Custom) {
+            cfg.customButtonMap.clear();
+            cfg.controllerProfileName.clear();
+        }
+    }
     cfg.customLaunchArgs = m_launchArgsEdit->text().trimmed();
     cfg.customEnvVars = m_envVarsEdit->text().trimmed();
     cfg.pinA73BigCores = m_a73PinCheck->isChecked();
@@ -5458,16 +5662,23 @@ void SteamDeckWindow::triggerRealSteamWarmPoolIfNeeded() {
         return;
 
     bool hasRealSteamInstalled = false;
+    QString preferredRenderScale;
+    qint64 bestLastPlayed = -1;
     const QVector<SteamGameEntry> installed = m_lib->queryGames(QStringLiteral("installed"));
     for (const SteamGameEntry &g : installed) {
         if (!g.installed)
             continue;
-        if (g.launchCfg.steamMode == SteamMode::RealSteam ||
+        const bool isRealSteam =
+            g.launchCfg.steamMode == SteamMode::RealSteam ||
             (g.binaryProfile.valid && g.binaryProfile.requiresRealSteam()) ||
             (g.hardwareTest.source == QLatin1String("bundled") &&
-             parseSteamMode(g.hardwareTest.ledgerSteamMode) == SteamMode::RealSteam)) {
-            hasRealSteamInstalled = true;
-            break;
+             parseSteamMode(g.hardwareTest.ledgerSteamMode) == SteamMode::RealSteam);
+        if (!isRealSteam)
+            continue;
+        hasRealSteamInstalled = true;
+        if (!g.hardwareTest.ledgerRenderScale.isEmpty() && g.lastPlayedEpoch >= bestLastPlayed) {
+            bestLastPlayed = g.lastPlayedEpoch;
+            preferredRenderScale = g.hardwareTest.ledgerRenderScale;
         }
     }
     if (!hasRealSteamInstalled)
@@ -5475,15 +5686,21 @@ void SteamDeckWindow::triggerRealSteamWarmPoolIfNeeded() {
 
     m_realSteamWarmTriggered = true;
     QPointer<SteamDeckWindow> self(this);
-    QTimer::singleShot(800, this, [self, ctlPath]() {
+    QTimer::singleShot(800, this, [self, ctlPath, preferredRenderScale]() {
         if (!self || self->m_destroying)
             return;
-        QProcess::startDetached(ctlPath, {
+        QStringList warmArgs = {
             QStringLiteral("ensure-running"),
             QStringLiteral("--wayland"),
             QStringLiteral("--zero-cef"),
             QStringLiteral("--idle-warm"),
-        });
+        };
+        if (!preferredRenderScale.isEmpty() &&
+            preferredRenderScale != QLatin1String("1") &&
+            preferredRenderScale != QLatin1String("1.0")) {
+            warmArgs << QStringLiteral("--render-scale") << preferredRenderScale;
+        }
+        QProcess::startDetached(ctlPath, warmArgs);
     });
 }
 
@@ -5587,10 +5804,15 @@ void SteamDeckWindow::startGameProcess(const SteamGameEntry &game) {
 
     if (cfg.useGamemode) {
         QString layoutArg;
-        if (game.launchCfg.faceButtonLayout == GamepadFaceLayout::MatchLabels)
+        if (!game.launchCfg.customButtonMap.isEmpty() ||
+            game.launchCfg.faceButtonLayout == GamepadFaceLayout::Custom ||
+            game.launchCfg.faceButtonLayout == GamepadFaceLayout::SwapABOnly) {
+            layoutArg = resolveConcreteGamepadProfilePath(game, game.launchCfg);
+        } else if (game.launchCfg.faceButtonLayout == GamepadFaceLayout::MatchLabels) {
             layoutArg = QStringLiteral("labels");
-        else if (game.launchCfg.faceButtonLayout == GamepadFaceLayout::XboxPositional)
+        } else if (game.launchCfg.faceButtonLayout == GamepadFaceLayout::XboxPositional) {
             layoutArg = QStringLiteral("xbox");
+        }
         toggleGamemodeHelper(true, layoutArg);
         m_gamemodeActiveByUs = true;
     }
@@ -5715,6 +5937,8 @@ void SteamDeckWindow::startGameProcess(const SteamGameEntry &game) {
 
     m_runningGamePid = proc->processId();
     ensureTabBuilt(TabInGameTelemetry);
+    if (m_tabBuilt[TabInGameControls])
+        refreshControlsPane();
     applyDynamicFpsCap(game.launchCfg.fpsCap);
     updateHeaderMode();
     setActiveTab(TabInGameTelemetry);
@@ -5755,9 +5979,16 @@ void SteamDeckWindow::forceExitGame() {
     persistLastLogFile(m_runningGame.id);
     proc->deleteLater();
 
-    // Cleanly reap any lingering wineserver in the game's prefix
-    if (!m_runningPrefixDir.isEmpty() && QFileInfo::exists(QStringLiteral("/usr/bin/wineserver")) &&
-        QDir(m_runningPrefixDir).exists()) {
+    // Cleanly reap any lingering wineserver in per-game shim prefixes,
+    // while preserving the persistent Zero-CEF warm-pool Steam.exe for RealSteam titles!
+    if (m_runningGame.launchCfg.steamMode == SteamMode::RealSteam) {
+        const QString ctlPath = QStringLiteral("/usr/local/libexec/duosteam-real-ctl");
+        if (!m_runningPrefixDir.isEmpty() && QFileInfo::exists(ctlPath) &&
+            qEnvironmentVariableIntValue("DUOSTEAM_DISABLE_REAL_BRIDGE") != 1) {
+            QProcess::startDetached(ctlPath, {QStringLiteral("game-exit"), QStringLiteral("--prefix"), m_runningPrefixDir});
+        }
+    } else if (!m_runningPrefixDir.isEmpty() && QFileInfo::exists(QStringLiteral("/usr/bin/wineserver")) &&
+               QDir(m_runningPrefixDir).exists()) {
         QProcess ws;
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
         env.insert(QStringLiteral("WINEPREFIX"), m_runningPrefixDir);
@@ -6208,6 +6439,445 @@ void SteamDeckWindow::toggleGamemodeHelper(bool on, const QString &layoutOverrid
         QProcess::startDetached(QStringLiteral("sudo"),
                                 {QStringLiteral("-n"), helper, QStringLiteral("off")});
     }
+}
+
+// ---------------------------------------------------------------------------
+// On-The-Fly Per-Game Controller Profile & Button Remapping Engine
+// ---------------------------------------------------------------------------
+
+QString SteamDeckWindow::resolveEffectiveGlobalGamepadLayout() const {
+    QString sysLayout = m_lib ? m_lib->config().gamepadFaceLayout : QStringLiteral("labels");
+    QFile lf(QStringLiteral("/etc/duo/gamepad-layout"));
+    if (lf.open(QIODevice::ReadOnly)) {
+        const QString raw = QString::fromUtf8(lf.readAll()).trimmed().toLower();
+        if (raw == QLatin1String("xbox") || raw == QLatin1String("positional"))
+            sysLayout = QStringLiteral("xbox");
+        else if (!raw.isEmpty())
+            sysLayout = QStringLiteral("labels");
+    }
+    return (sysLayout == QLatin1String("xbox")) ? QStringLiteral("xbox") : QStringLiteral("labels");
+}
+
+QString SteamDeckWindow::writeCustomGamepadProfileYaml(const QString &gameKey,
+                                                       const QString &profileTitle,
+                                                       const QMap<QString, QString> &effectiveMap,
+                                                       QString *errOut) const {
+    const QString safeKey = sanitizeKey(gameKey.isEmpty() ? QStringLiteral("custom") : gameKey);
+    const bool testMode = (qEnvironmentVariableIntValue("DUOSTEAM_DISABLE_REAL_BRIDGE") == 1);
+
+    QString dirPath = QStringLiteral("/run/duo-gamepad-profiles");
+    if (!QFileInfo::exists(dirPath) || !QFileInfo(dirPath).isWritable()) {
+        if (!testMode) {
+            const QString helper = QStringLiteral("/usr/local/sbin/duo-gamemode-ctl");
+            if (QFileInfo::exists(helper)) {
+                QProcess initProc;
+                initProc.start(QStringLiteral("sudo"), {QStringLiteral("-n"), helper, QStringLiteral("init-profile-dir")});
+                initProc.waitForFinished(2000);
+            }
+        }
+        if (!QFileInfo::exists(dirPath) || !QFileInfo(dirPath).isWritable()) {
+            if (testMode) {
+                const QString rt = qEnvironmentVariable("XDG_RUNTIME_DIR", QDir::tempPath());
+                dirPath = rt + QStringLiteral("/duo-gamepad-profiles");
+                QDir().mkpath(dirPath);
+            } else {
+                QDir().mkpath(dirPath);
+            }
+        }
+    }
+
+    const QString yamlPath = dirPath + QLatin1Char('/') + safeKey + QStringLiteral(".yaml");
+    const QString yamlContent = generateInputPlumberProfileYaml(profileTitle, effectiveMap);
+
+    QSaveFile sf(yamlPath);
+    if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (errOut)
+            *errOut = QStringLiteral("Unable to open %1 for writing").arg(yamlPath);
+        return {};
+    }
+    sf.write(yamlContent.toUtf8());
+    if (!sf.commit()) {
+        if (errOut)
+            *errOut = QStringLiteral("Unable to commit %1").arg(yamlPath);
+        return {};
+    }
+    QFile::setPermissions(yamlPath,
+                          QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                          QFileDevice::ReadGroup | QFileDevice::ReadOther);
+    return yamlPath;
+}
+
+QString SteamDeckWindow::resolveConcreteGamepadProfilePath(const SteamGameEntry &game,
+                                                           const GameLaunchConfig &cfg,
+                                                           QString *errOut) const {
+    const QString globalLayout = resolveEffectiveGlobalGamepadLayout();
+    const bool hasCustomMap = !cfg.customButtonMap.isEmpty();
+
+    if (!hasCustomMap && cfg.faceButtonLayout != GamepadFaceLayout::SwapABOnly &&
+        cfg.faceButtonLayout != GamepadFaceLayout::Custom) {
+        GamepadFaceLayout effective = cfg.faceButtonLayout;
+        if (effective == GamepadFaceLayout::GlobalDefault) {
+            effective = (globalLayout == QLatin1String("xbox"))
+                            ? GamepadFaceLayout::XboxPositional
+                            : GamepadFaceLayout::MatchLabels;
+        }
+        if (effective == GamepadFaceLayout::XboxPositional)
+            return QStringLiteral("/etc/inputplumber/profiles/gamepad-pure.yaml");
+        return QStringLiteral("/etc/inputplumber/profiles/gamepad-pure-labels.yaml");
+    }
+
+    const QMap<QString, QString> effMap =
+        effectiveGamepadButtonMap(cfg.faceButtonLayout, cfg.customButtonMap, globalLayout);
+    const QString title = !cfg.controllerProfileName.trimmed().isEmpty()
+                              ? cfg.controllerProfileName.trimmed()
+                              : (!game.title.trimmed().isEmpty() ? game.title.trimmed() : QStringLiteral("DuoSteam Custom"));
+    const QString key = !game.id.isEmpty() ? game.id : sanitizeKey(title);
+    return writeCustomGamepadProfileYaml(key, title, effMap, errOut);
+}
+
+bool SteamDeckWindow::applyInputPlumberProfileLive(const QString &yamlPath, QString *errOut) {
+    if (yamlPath.trimmed().isEmpty()) {
+        if (errOut)
+            *errOut = QStringLiteral("Empty profile YAML path");
+        return false;
+    }
+    if (qEnvironmentVariableIntValue("DUOSTEAM_DISABLE_REAL_BRIDGE") == 1)
+        return true;
+
+    const QString helper = QStringLiteral("/usr/local/sbin/duo-gamemode-ctl");
+    if (!QFileInfo::exists(helper)) {
+        if (errOut)
+            *errOut = QStringLiteral("Missing %1").arg(helper);
+        return false;
+    }
+
+    QProcess proc;
+    proc.start(QStringLiteral("sudo"),
+               {QStringLiteral("-n"), helper, QStringLiteral("apply-profile"), yamlPath});
+    if (!proc.waitForFinished(2500)) {
+        proc.terminate();
+        proc.waitForFinished(200);
+        if (errOut)
+            *errOut = QStringLiteral("duo-gamemode-ctl apply-profile timed out");
+        return false;
+    }
+    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+        if (errOut)
+            *errOut = QString::fromUtf8(proc.readAllStandardError()).trimmed();
+        return false;
+    }
+    return true;
+}
+
+void SteamDeckWindow::refreshSavedControllerPresetsCombo() {
+    if (!m_ctrlSavedProfileCombo || !m_lib)
+        return;
+    const QSignalBlocker blocker(m_ctrlSavedProfileCombo);
+    m_ctrlSavedProfileCombo->clear();
+    m_ctrlSavedProfileCombo->addItem(QStringLiteral("Saved Presets..."), QString());
+    const auto &presets = m_lib->config().controllerProfiles;
+    int matchIdx = 0;
+    for (const ControllerProfilePreset &p : presets) {
+        if (p.name.trimmed().isEmpty())
+            continue;
+        m_ctrlSavedProfileCombo->addItem(p.name, p.name);
+        if (!m_ctrlDraftProfileName.isEmpty() &&
+            p.name.compare(m_ctrlDraftProfileName, Qt::CaseInsensitive) == 0) {
+            matchIdx = m_ctrlSavedProfileCombo->count() - 1;
+        }
+    }
+    m_ctrlSavedProfileCombo->setCurrentIndex(matchIdx);
+}
+
+void SteamDeckWindow::refreshControlsPane() {
+    if (!m_tabBuilt[TabInGameControls])
+        return;
+    const SteamGameEntry *active = nullptr;
+    if (isGameRunning() && !m_runningGame.id.isEmpty()) {
+        active = &m_runningGame;
+    } else if (m_lib && !m_selectedGameId.isEmpty()) {
+        active = m_lib->findById(m_selectedGameId);
+    }
+
+    if (active) {
+        m_ctrlDraftLayout = active->launchCfg.faceButtonLayout;
+        m_ctrlDraftCustomMap = active->launchCfg.customButtonMap;
+        m_ctrlDraftProfileName = active->launchCfg.controllerProfileName;
+    } else {
+        m_ctrlDraftLayout = GamepadFaceLayout::GlobalDefault;
+        m_ctrlDraftCustomMap.clear();
+        m_ctrlDraftProfileName.clear();
+    }
+    refreshSavedControllerPresetsCombo();
+    syncControlsGridFromDraft();
+}
+
+void SteamDeckWindow::applyControlsQuickPreset(GamepadFaceLayout preset, bool applyLiveNow) {
+    m_ctrlDraftLayout = preset;
+    m_ctrlDraftCustomMap.clear();
+    m_ctrlDraftProfileName.clear();
+    refreshSavedControllerPresetsCombo();
+    syncControlsGridFromDraft();
+    if (applyLiveNow)
+        applyControlsLive(true);
+}
+
+void SteamDeckWindow::syncControlsGridFromDraft() {
+    if (!m_tabBuilt[TabInGameControls])
+        return;
+    m_ctrlSyncingUi = true;
+
+    const QString globalLayout = resolveEffectiveGlobalGamepadLayout();
+    const QMap<QString, QString> effMap =
+        effectiveGamepadButtonMap(m_ctrlDraftLayout, m_ctrlDraftCustomMap, globalLayout);
+
+    const bool isPurePreset = m_ctrlDraftCustomMap.isEmpty();
+    if (m_ctrlPresetGlobalBtn)
+        m_ctrlPresetGlobalBtn->setChecked(isPurePreset && m_ctrlDraftLayout == GamepadFaceLayout::GlobalDefault);
+    if (m_ctrlPresetLabelsBtn)
+        m_ctrlPresetLabelsBtn->setChecked(isPurePreset && m_ctrlDraftLayout == GamepadFaceLayout::MatchLabels);
+    if (m_ctrlPresetXboxBtn)
+        m_ctrlPresetXboxBtn->setChecked(isPurePreset && m_ctrlDraftLayout == GamepadFaceLayout::XboxPositional);
+    if (m_ctrlPresetSwapABBtn)
+        m_ctrlPresetSwapABBtn->setChecked(isPurePreset && m_ctrlDraftLayout == GamepadFaceLayout::SwapABOnly);
+
+    for (const auto &sp : remappableGamepadButtons()) {
+        const QString target = effMap.value(sp.key, sp.defaultTarget);
+        if (QComboBox *cb = m_ctrlButtonCombos.value(sp.key, nullptr)) {
+            const QSignalBlocker b(cb);
+            const int idx = cb->findData(target);
+            cb->setCurrentIndex(idx >= 0 ? idx : 0);
+        }
+        if (QLabel *lbl = m_ctrlButtonLabels.value(sp.key, nullptr)) {
+            const bool remapped = (target != sp.defaultTarget);
+            lbl->setStyleSheet(remapped
+                                   ? QStringLiteral("color: #66C0F4; font-size: 11px; font-weight: 800;")
+                                   : QStringLiteral("color: #E2E8F0; font-size: 11px; font-weight: 700;"));
+        }
+    }
+
+    if (m_ctrlStatusLabel) {
+        QString gameName = QStringLiteral("Controls");
+        if (isGameRunning() && !m_runningGame.title.isEmpty())
+            gameName = m_runningGame.title;
+        else if (m_lib && !m_selectedGameId.isEmpty()) {
+            if (const SteamGameEntry *g = m_lib->findById(m_selectedGameId))
+                gameName = g->title;
+        }
+        const QString profLabel = !m_ctrlDraftProfileName.isEmpty()
+                                      ? QStringLiteral("Preset: %1").arg(m_ctrlDraftProfileName)
+                                      : (!m_ctrlDraftCustomMap.isEmpty()
+                                             ? QStringLiteral("Custom (%1 remapped)").arg(m_ctrlDraftCustomMap.size())
+                                             : gamepadFaceLayoutLabel(m_ctrlDraftLayout));
+        m_ctrlStatusLabel->setText(QStringLiteral("🎮 %1 · %2").arg(gameName, profLabel));
+    }
+
+    m_ctrlSyncingUi = false;
+}
+
+void SteamDeckWindow::readControlsDraftFromGrid() {
+    QMap<QString, QString> overrides;
+    for (const auto &sp : remappableGamepadButtons()) {
+        QComboBox *cb = m_ctrlButtonCombos.value(sp.key, nullptr);
+        if (!cb)
+            continue;
+        const QString target = cb->currentData().toString();
+        if (isValidInputPlumberTarget(target) && target != sp.defaultTarget)
+            overrides.insert(sp.key, target);
+    }
+    m_ctrlDraftLayout = overrides.isEmpty() ? GamepadFaceLayout::XboxPositional : GamepadFaceLayout::Custom;
+    m_ctrlDraftCustomMap = overrides;
+    m_ctrlDraftProfileName.clear();
+    refreshSavedControllerPresetsCombo();
+}
+
+void SteamDeckWindow::applyControlsLive(bool showToast) {
+    SteamGameEntry targetGame;
+    if (isGameRunning() && !m_runningGame.id.isEmpty()) {
+        targetGame = m_runningGame;
+    } else if (m_lib && !m_selectedGameId.isEmpty()) {
+        if (const SteamGameEntry *g = m_lib->findById(m_selectedGameId))
+            targetGame = *g;
+    }
+    GameLaunchConfig liveCfg = targetGame.launchCfg;
+    liveCfg.faceButtonLayout = m_ctrlDraftLayout;
+    liveCfg.customButtonMap = m_ctrlDraftCustomMap;
+    liveCfg.controllerProfileName = m_ctrlDraftProfileName;
+
+    QString err;
+    const QString yamlPath = resolveConcreteGamepadProfilePath(targetGame, liveCfg, &err);
+    if (yamlPath.isEmpty()) {
+        if (showToast && m_stage)
+            m_stage->showToast(QStringLiteral("Controls error: %1").arg(err), 2400);
+        return;
+    }
+
+    if (!applyInputPlumberProfileLive(yamlPath, &err)) {
+        if (showToast && m_stage) {
+            m_stage->showToast(QStringLiteral("Live apply failed: %1")
+                                   .arg(err.isEmpty() ? QStringLiteral("InputPlumber unavailable") : err),
+                               2600);
+        }
+        return;
+    }
+
+    if (showToast && m_stage) {
+        const QString desc = !m_ctrlDraftProfileName.isEmpty()
+                                 ? m_ctrlDraftProfileName
+                                 : gamepadFaceLayoutLabel(m_ctrlDraftLayout);
+        m_stage->showToast(QStringLiteral("🎮 Applied live: %1").arg(desc), 2000);
+    }
+}
+
+void SteamDeckWindow::saveControlsForCurrentGame() {
+    if (!m_lib)
+        return;
+    const QString targetId = (isGameRunning() && !m_runningGame.id.isEmpty())
+                                 ? m_runningGame.id
+                                 : m_selectedGameId;
+    if (targetId.isEmpty())
+        return;
+
+    const SteamGameEntry *existing = m_lib->findById(targetId);
+    GameLaunchConfig cfg = existing ? existing->launchCfg
+                                    : (isGameRunning() ? m_runningGame.launchCfg : m_lib->config().globalDefaultLaunch);
+    cfg.faceButtonLayout = m_ctrlDraftLayout;
+    cfg.customButtonMap = m_ctrlDraftCustomMap;
+    cfg.controllerProfileName = m_ctrlDraftProfileName;
+
+    m_lib->updateLaunchConfig(targetId, cfg);
+    if (isGameRunning() && m_runningGame.id == targetId)
+        m_runningGame.launchCfg = cfg;
+    if (m_tabBuilt[TabTuning] && m_selectedGameId == targetId)
+        refreshTuningFields();
+
+    applyControlsLive(false);
+    if (m_stage) {
+        const QString title = existing ? existing->title : m_runningGame.title;
+        m_stage->showToast(QStringLiteral("💾 Saved controls for %1").arg(title.isEmpty() ? targetId : title), 2200);
+    }
+}
+
+void SteamDeckWindow::resetControlsForCurrentGame() {
+    const SteamGameEntry *target = nullptr;
+    if (isGameRunning() && !m_runningGame.id.isEmpty())
+        target = &m_runningGame;
+    else if (m_lib && !m_selectedGameId.isEmpty())
+        target = m_lib->findById(m_selectedGameId);
+
+    GamepadFaceLayout defLayout = GamepadFaceLayout::GlobalDefault;
+    if (target) {
+        if (target->hardwareTest.source == QLatin1String("bundled") &&
+            !target->hardwareTest.ledgerFaceButtonLayout.isEmpty()) {
+            defLayout = parseGamepadFaceLayout(target->hardwareTest.ledgerFaceButtonLayout);
+        } else if (target->appId == 1761390u) {
+            defLayout = GamepadFaceLayout::XboxPositional;
+        }
+    }
+    m_ctrlDraftLayout = defLayout;
+    m_ctrlDraftCustomMap.clear();
+    m_ctrlDraftProfileName.clear();
+    refreshSavedControllerPresetsCombo();
+    syncControlsGridFromDraft();
+    applyControlsLive(true);
+}
+
+void SteamDeckWindow::openSaveControllerPresetDialog() {
+    if (!m_lib)
+        return;
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("Save Controller Preset"));
+    dlg.setModal(true);
+    dlg.setFixedSize(std::min(480, width() - 40), 210);
+
+    const duoshared::ThemeMode mode = duoshared::parseThemeMode(m_lib->config().themeMode);
+    dlg.setStyleSheet(duoshared::duoAppStyleSheet(mode, QString::fromLatin1(kAccentHex),
+                                                  QString::fromLatin1(kPrimaryBgHex),
+                                                  QString::fromLatin1(kPrimaryHoverHex)));
+
+    auto *lay = new QVBoxLayout(&dlg);
+    lay->setContentsMargins(16, 14, 16, 14);
+    lay->setSpacing(10);
+
+    auto *titleLbl = new QLabel(QStringLiteral("Save Reusable Controller Preset"), &dlg);
+    titleLbl->setStyleSheet(QStringLiteral("color: #F8FAFC; font-size: 16px; font-weight: 800;"));
+    lay->addWidget(titleLbl);
+
+    auto *subLbl = new QLabel(QStringLiteral("Name this layout to reuse it across any game:"), &dlg);
+    subLbl->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 12px; font-weight: 600;"));
+    lay->addWidget(subLbl);
+
+    auto *inputRow = new QHBoxLayout();
+    inputRow->setSpacing(6);
+    auto *nameEdit = new QLineEdit(&dlg);
+    nameEdit->setPlaceholderText(QStringLiteral("e.g. PS Rhythm, Action RPG, Twin-Stick"));
+    nameEdit->setMinimumHeight(40);
+    nameEdit->setMaximumHeight(42);
+    if (!m_ctrlDraftProfileName.isEmpty()) {
+        nameEdit->setText(m_ctrlDraftProfileName);
+    } else if (isGameRunning() && !m_runningGame.title.isEmpty()) {
+        nameEdit->setText(m_runningGame.title.left(32));
+    }
+
+    auto *oskBtn = new QPushButton(QStringLiteral("⌨"), &dlg);
+    oskBtn->setFixedSize(44, 40);
+    connect(oskBtn, &QPushButton::clicked, &dlg, []() {
+        duoshared::DuoOskWatcher::toggleOsk();
+    });
+
+    inputRow->addWidget(nameEdit, 1);
+    inputRow->addWidget(oskBtn);
+    lay->addLayout(inputRow);
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->setSpacing(8);
+    auto *saveBtn = new QPushButton(QStringLiteral("Save Preset"), &dlg);
+    saveBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    saveBtn->setMinimumHeight(42);
+    connect(saveBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+
+    auto *cancelBtn = new QPushButton(QStringLiteral("Cancel"), &dlg);
+    cancelBtn->setMinimumHeight(42);
+    connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+
+    btnRow->addWidget(saveBtn, 2);
+    btnRow->addWidget(cancelBtn, 1);
+    lay->addLayout(btnRow);
+
+    const QPoint center = mapToGlobal(rect().center());
+    dlg.move(center.x() - dlg.width() / 2, center.y() - dlg.height() / 2);
+
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+
+    const QString presetName = nameEdit->text().trimmed();
+    if (presetName.isEmpty())
+        return;
+
+    ControllerProfilePreset preset;
+    preset.name = presetName;
+    preset.faceButtonLayout = m_ctrlDraftLayout;
+    preset.buttonMap = m_ctrlDraftCustomMap;
+    preset.updatedEpochMs = QDateTime::currentMSecsSinceEpoch();
+
+    DuoSteamConfig cfg = m_lib->config();
+    bool replaced = false;
+    for (auto &existing : cfg.controllerProfiles) {
+        if (existing.name.compare(presetName, Qt::CaseInsensitive) == 0) {
+            existing = preset;
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced)
+        cfg.controllerProfiles.append(preset);
+    m_lib->setConfig(cfg);
+
+    m_ctrlDraftProfileName = presetName;
+    refreshSavedControllerPresetsCombo();
+    syncControlsGridFromDraft();
+    if (m_stage)
+        m_stage->showToast(QStringLiteral("Saved preset: %1").arg(presetName), 2000);
 }
 
 void SteamDeckWindow::onScreensChanged(const duoshared::ScreenAssignment &assignment) {

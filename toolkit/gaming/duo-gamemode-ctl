@@ -14,6 +14,8 @@ FLOCK_FILE="$STATE_DIR/.lock"
 FAN_OVERRIDE="$STATE_DIR/fan-override"
 PROFILE_OVERRIDE="$STATE_DIR/profile-override"
 LAYOUT_OVERRIDE="$STATE_DIR/layout-override"
+CUSTOM_PROFILE_OVERRIDE="$STATE_DIR/custom-profile-override"
+CUSTOM_PROFILE_DIR="/run/duo-gamepad-profiles"
 ACTIVE_PROFILE="$STATE_DIR/active-profile"
 PMQOS_PID_FILE="$STATE_DIR/pmqos.pid"
 PMQOS_DEV="/dev/cpu_dma_latency"
@@ -40,6 +42,17 @@ GPU_PM_CTRL="/sys/devices/platform/soc@0/5900000.gpu/power/control"
 mkdir -p "$STATE_DIR"
 exec 9>"$FLOCK_FILE"
 flock -x 9
+
+ensure_custom_profile_dir() {
+    mkdir -p "$CUSTOM_PROFILE_DIR"
+    if id -u duo >/dev/null 2>&1; then
+        chown duo:duo "$CUSTOM_PROFILE_DIR" 2>/dev/null || true
+        chmod 0755 "$CUSTOM_PROFILE_DIR" 2>/dev/null || true
+    else
+        chmod 01777 "$CUSTOM_PROFILE_DIR" 2>/dev/null || true
+    fi
+}
+ensure_custom_profile_dir
 
 normalize_profile() {
     case "${1:-}" in
@@ -235,23 +248,50 @@ resolve_gamepad_layout() {
     normalize_gamepad_layout "$raw"
 }
 
-switch_input_to_gamepad() {
-    # Switch InputPlumber from desktop mouse/nav profile to pure Xbox 360 gamepad profile
-    # while a game is active, saving the prior ProfilePath for exact restoration on exit.
-    # Layout defaults to "labels" (matches printed Retroid A/B/X/Y labels: East->South,
-    # South->East, North->West, West->North); "xbox" uses 1:1 positional Xbox mapping.
-    [ "${DUO_GAMEMODE_KEEP_MOUSE:-0}" = "1" ] && return 0
-    command -v busctl >/dev/null 2>&1 || return 0
-    local layout target=""
-    layout="$(resolve_gamepad_layout "${1:-}")"
-    if [ "$layout" = "xbox" ]; then
-        target="/etc/inputplumber/profiles/gamepad-pure.yaml"
-    else
-        target="/etc/inputplumber/profiles/gamepad-pure-labels.yaml"
-        [ -r "$target" ] || target="/etc/inputplumber/profiles/gamepad-pure.yaml"
+validate_profile_yaml_path() {
+    local raw="${1:-}"
+    if [ -z "$raw" ]; then
+        echo "ERROR: Missing InputPlumber profile YAML path" >&2
+        return 1
     fi
-    [ -r "$target" ] || target="/etc/inputplumber/profiles/gamepad.yaml"
-    [ -r "$target" ] || return 0
+    case "$raw" in
+        *..*|*$'\n'*|*$'\r'*)
+            echo "ERROR: Invalid profile path (path traversal rejected): $raw" >&2
+            return 1
+            ;;
+        *.yaml)
+            ;;
+        *)
+            echo "ERROR: Profile path must end with .yaml: $raw" >&2
+            return 1
+            ;;
+    esac
+    local real=""
+    real="$(realpath -e -- "$raw" 2>/dev/null || true)"
+    if [ -z "$real" ] || [ ! -f "$real" ] || [ ! -r "$real" ]; then
+        echo "ERROR: Profile YAML does not exist or is unreadable: $raw" >&2
+        return 1
+    fi
+    local dir base
+    dir="$(dirname -- "$real")"
+    base="$(basename -- "$real")"
+    case "$dir" in
+        /run/duo-gamepad-profiles|/etc/inputplumber/profiles)
+            ;;
+        *)
+            echo "ERROR: Profile path outside allowed directories: $real" >&2
+            return 1
+            ;;
+    esac
+    if [[ ! "$base" =~ ^[A-Za-z0-9._-]+\.yaml$ ]]; then
+        echo "ERROR: Invalid profile filename: $base" >&2
+        return 1
+    fi
+    printf '%s\n' "$real"
+    return 0
+}
+
+save_orig_input_profile_if_missing() {
     local save_file="$STATE_DIR/orig_input_profile"
     if [ ! -f "$save_file" ]; then
         local cur=""
@@ -259,23 +299,67 @@ switch_input_to_gamepad() {
             /org/shadowblip/InputPlumber/CompositeDevice0 \
             org.shadowblip.Input.CompositeDevice ProfilePath 2>/dev/null | awk '{print $2}' | tr -d '"' || true)"
         case "$cur" in
-            ""|/etc/inputplumber/profiles/gamepad-pure.yaml|/etc/inputplumber/profiles/gamepad-pure-labels.yaml|/etc/inputplumber/profiles/gamepad.yaml)
+            ""|/etc/inputplumber/profiles/gamepad-pure.yaml|/etc/inputplumber/profiles/gamepad-pure-labels.yaml|/etc/inputplumber/profiles/gamepad.yaml|/run/duo-gamepad-profiles/*)
                 ;;
             *)
                 [ -r "$cur" ] && printf '%s\n' "$cur" > "$save_file"
                 ;;
         esac
     fi
+}
+
+switch_input_to_profile_path() {
+    local target="$1"
+    local park_mouse="${2:-1}"
+    command -v busctl >/dev/null 2>&1 || return 0
+    [ -r "$target" ] || return 1
+    save_orig_input_profile_if_missing
     busctl call org.shadowblip.InputPlumber \
         /org/shadowblip/InputPlumber/CompositeDevice0 \
-        org.shadowblip.Input.CompositeDevice LoadProfilePath s "$target" >/dev/null 2>&1 || true
-    # Park virtual mouse off top DSI-1 game screen onto DP-1 bottom edge (<4 ms):
-    # hides stray desktop cursor from games AND avoids KWin's XWayland warp-pointer bug
-    # where launching LWJGL2/XWayland games (Slay the Spire) directly under the Wayland
-    # cursor on DSI-1 drops X11 child focus (child=0x0) and freezes controller navigation.
-    busctl call org.shadowblip.InputPlumber \
-        /org/shadowblip/InputPlumber/devices/target/mouse0 \
-        org.shadowblip.Input.Mouse MoveCursor ii -- 0 1400 >/dev/null 2>&1 || true
+        org.shadowblip.Input.CompositeDevice LoadProfilePath s "$target" >/dev/null
+    if [ "$park_mouse" = "1" ]; then
+        # Park virtual mouse off top DSI-1 game screen onto DP-1 bottom edge (<4 ms):
+        # hides stray desktop cursor from games AND avoids KWin's XWayland warp-pointer bug
+        # where launching LWJGL2/XWayland games (Slay the Spire) directly under the Wayland
+        # cursor on DSI-1 drops X11 child focus (child=0x0) and freezes controller navigation.
+        busctl call org.shadowblip.InputPlumber \
+            /org/shadowblip/InputPlumber/devices/target/mouse0 \
+            org.shadowblip.Input.Mouse MoveCursor ii -- 0 1400 >/dev/null 2>&1 || true
+    fi
+}
+
+switch_input_to_gamepad() {
+    # Switch InputPlumber from desktop mouse/nav profile to pure Xbox 360 gamepad profile
+    # (or a validated per-game custom YAML profile under /run/duo-gamepad-profiles/*.yaml)
+    # while a game is active, saving the prior ProfilePath for exact restoration on exit.
+    # Layout defaults to "labels" (matches printed Retroid A/B/X/Y labels: East->South,
+    # South->East, North->West, West->North); "xbox" uses 1:1 positional Xbox mapping.
+    [ "${DUO_GAMEMODE_KEEP_MOUSE:-0}" = "1" ] && return 0
+    command -v busctl >/dev/null 2>&1 || return 0
+    local arg="${1:-}"
+    local target=""
+    if [ -n "$arg" ] && [[ "$arg" == /* ]]; then
+        target="$(validate_profile_yaml_path "$arg")" || return 1
+    elif [ -z "$arg" ] && [ -r "$CUSTOM_PROFILE_OVERRIDE" ]; then
+        local saved_custom=""
+        saved_custom="$(tr -d '\r\n' < "$CUSTOM_PROFILE_OVERRIDE" 2>/dev/null || true)"
+        if [ -n "$saved_custom" ]; then
+            target="$(validate_profile_yaml_path "$saved_custom" 2>/dev/null || true)"
+        fi
+    fi
+    if [ -z "$target" ]; then
+        local layout
+        layout="$(resolve_gamepad_layout "$arg")"
+        if [ "$layout" = "xbox" ]; then
+            target="/etc/inputplumber/profiles/gamepad-pure.yaml"
+        else
+            target="/etc/inputplumber/profiles/gamepad-pure-labels.yaml"
+            [ -r "$target" ] || target="/etc/inputplumber/profiles/gamepad-pure.yaml"
+        fi
+        [ -r "$target" ] || target="/etc/inputplumber/profiles/gamepad.yaml"
+    fi
+    [ -r "$target" ] || return 0
+    switch_input_to_profile_path "$target" 1 || true
 }
 
 restore_input_profile() {
@@ -391,7 +475,7 @@ restore_originals() {
     if [ -w "$GPU_PM_CTRL" ]; then
         [ -r "$STATE_DIR/orig_gpu_pm" ] && cat "$STATE_DIR/orig_gpu_pm" > "$GPU_PM_CTRL" 2>/dev/null || echo auto > "$GPU_PM_CTRL" 2>/dev/null || true
     fi
-    rm -f "$FAN_OVERRIDE" "$PROFILE_OVERRIDE" "$LAYOUT_OVERRIDE" "$ACTIVE_PROFILE" "$STATE_DIR"/orig_* "$LOCK_FILE"
+    rm -f "$FAN_OVERRIDE" "$PROFILE_OVERRIDE" "$LAYOUT_OVERRIDE" "$CUSTOM_PROFILE_OVERRIDE" "$ACTIVE_PROFILE" "$STATE_DIR"/orig_* "$LOCK_FILE"
     pkill -HUP -x duo-fan 2>/dev/null || true
     syncthing_async_ctl resume
 }
@@ -399,23 +483,36 @@ restore_originals() {
 CMD="${1:-}"
 EXPLICIT_PROF=""
 EXPLICIT_LAYOUT=""
+EXPLICIT_CUSTOM_YAML=""
+parse_layout_or_yaml() {
+    local arg="${1:-}"
+    [ -z "$arg" ] && return 0
+    if [[ "$arg" == /* ]]; then
+        EXPLICIT_CUSTOM_YAML="$(validate_profile_yaml_path "$arg")" || exit 2
+    else
+        EXPLICIT_LAYOUT="$(normalize_gamepad_layout "$arg")"
+    fi
+}
 case "$CMD" in
     on)
         case "${2:-}" in
             labels|nintendo|retroid|xbox|positional)
                 EXPLICIT_LAYOUT="$(normalize_gamepad_layout "${2:-}")"
                 ;;
+            /*)
+                parse_layout_or_yaml "${2:-}"
+                ;;
             *)
                 EXPLICIT_PROF="${2:-}"
                 if [ -n "${3:-}" ]; then
-                    EXPLICIT_LAYOUT="$(normalize_gamepad_layout "${3:-}")"
+                    parse_layout_or_yaml "${3:-}"
                 fi
                 ;;
         esac
         ;;
-    on-quiet)    CMD="on"; EXPLICIT_PROF="quiet";       [ -n "${2:-}" ] && EXPLICIT_LAYOUT="$(normalize_gamepad_layout "${2:-}")" ;;
-    on-balanced) CMD="on"; EXPLICIT_PROF="balanced";    [ -n "${2:-}" ] && EXPLICIT_LAYOUT="$(normalize_gamepad_layout "${2:-}")" ;;
-    on-max)      CMD="on"; EXPLICIT_PROF="performance"; [ -n "${2:-}" ] && EXPLICIT_LAYOUT="$(normalize_gamepad_layout "${2:-}")" ;;
+    on-quiet)    CMD="on"; EXPLICIT_PROF="quiet";       parse_layout_or_yaml "${2:-}" ;;
+    on-balanced) CMD="on"; EXPLICIT_PROF="balanced";    parse_layout_or_yaml "${2:-}" ;;
+    on-max)      CMD="on"; EXPLICIT_PROF="performance"; parse_layout_or_yaml "${2:-}" ;;
 esac
 
 case "$CMD" in
@@ -426,14 +523,19 @@ case "$CMD" in
             NORM_OV="$(normalize_profile "$EXPLICIT_PROF")"
             printf '%s\n' "$NORM_OV" > "$PROFILE_OVERRIDE"
         fi
-        if [ -n "$EXPLICIT_LAYOUT" ]; then
-            printf '%s\n' "$EXPLICIT_LAYOUT" > "$LAYOUT_OVERRIDE"
-        else
+        if [ -n "$EXPLICIT_CUSTOM_YAML" ]; then
+            printf '%s\n' "$EXPLICIT_CUSTOM_YAML" > "$CUSTOM_PROFILE_OVERRIDE"
             rm -f "$LAYOUT_OVERRIDE"
+        elif [ -n "$EXPLICIT_LAYOUT" ]; then
+            printf '%s\n' "$EXPLICIT_LAYOUT" > "$LAYOUT_OVERRIDE"
+            rm -f "$CUSTOM_PROFILE_OVERRIDE"
+        else
+            rm -f "$LAYOUT_OVERRIDE" "$CUSTOM_PROFILE_OVERRIDE"
         fi
+        INPUT_TARGET="${EXPLICIT_CUSTOM_YAML:-$EXPLICIT_LAYOUT}"
         if [ "$COUNT" -eq 0 ]; then
             # Switch InputPlumber FIRST (<15 ms) so the game always sees pure Xbox 360 gamepad input immediately!
-            switch_input_to_gamepad "$EXPLICIT_LAYOUT"
+            switch_input_to_gamepad "$INPUT_TARGET"
             save_originals_if_missing
             stop_legacy_pmqos_holder
             PROF="$(resolve_profile "$EXPLICIT_PROF")"
@@ -444,7 +546,7 @@ case "$CMD" in
             syncthing_async_ctl pause
         else
             # Re-assert gamepad profile even when refcount > 0 (e.g. after desktop profile switch or stale lock)
-            switch_input_to_gamepad "$EXPLICIT_LAYOUT"
+            switch_input_to_gamepad "$INPUT_TARGET"
             if [ -n "$EXPLICIT_PROF" ]; then
                 # Explicit profile override (e.g. --max) upgrades an already-active session immediately
                 PROF="$(resolve_profile "$EXPLICIT_PROF")"
@@ -453,6 +555,18 @@ case "$CMD" in
             echo $((COUNT + 1)) > "$LOCK_FILE"
         fi
         ;;
+    apply-profile)
+        TARGET_YAML="$(validate_profile_yaml_path "${2:-}")" || exit 2
+        printf '%s\n' "$TARGET_YAML" > "$CUSTOM_PROFILE_OVERRIDE"
+        rm -f "$LAYOUT_OVERRIDE"
+        if ! switch_input_to_profile_path "$TARGET_YAML" 0; then
+            echo "ERROR: InputPlumber LoadProfilePath failed for $TARGET_YAML" >&2
+            exit 1
+        fi
+        ;;
+    init-profile-dir)
+        ensure_custom_profile_dir
+        ;;
     set-layout)
         NEW_LAYOUT="$(normalize_gamepad_layout "${2:-}")"
         mkdir -p "$(dirname "$SYS_GAMEPAD_LAYOUT")"
@@ -460,7 +574,7 @@ case "$CMD" in
         chmod 0644 "$SYS_GAMEPAD_LAYOUT" 2>/dev/null || true
         COUNT=$(cat "$LOCK_FILE" 2>/dev/null || echo 0)
         [[ "$COUNT" =~ ^[0-9]+$ ]] || COUNT=0
-        if [ "$COUNT" -gt 0 ] && [ ! -r "$LAYOUT_OVERRIDE" ]; then
+        if [ "$COUNT" -gt 0 ] && [ ! -r "$LAYOUT_OVERRIDE" ] && [ ! -r "$CUSTOM_PROFILE_OVERRIDE" ]; then
             switch_input_to_gamepad "$NEW_LAYOUT"
         fi
         ;;
@@ -486,7 +600,7 @@ case "$CMD" in
         fi
         ;;
     *)
-        echo "Usage: duo-gamemode-ctl on [quiet|balanced|performance|max] [labels|xbox] | on-quiet | on-balanced | on-max | set-layout <labels|xbox> | get-layout | refresh | off" >&2
+        echo "Usage: duo-gamemode-ctl on [quiet|balanced|performance|max] [labels|xbox|<yaml_path>] | on-quiet | on-balanced | on-max | apply-profile <yaml_path> | init-profile-dir | set-layout <labels|xbox> | get-layout | refresh | off" >&2
         exit 2
         ;;
 esac
