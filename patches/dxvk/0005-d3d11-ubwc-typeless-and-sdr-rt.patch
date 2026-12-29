@@ -1,8 +1,8 @@
 diff --git a/src/d3d11/d3d11_texture.cpp b/src/d3d11/d3d11_texture.cpp
-index 73a6bb1..522a474 100644
+index 73a6bb1..6c0e27a 100644
 --- a/src/d3d11/d3d11_texture.cpp
 +++ b/src/d3d11/d3d11_texture.cpp
-@@ -16,6 +16,31 @@ namespace dxvk {
+@@ -16,6 +16,44 @@ namespace dxvk {
      return enabled;
    }
  
@@ -18,9 +18,22 @@ index 73a6bb1..522a474 100644
 +    static const VkFormat fmt = [] {
 +      std::string v = env::getEnvVar("DUO_DXVK_SDR_RT");
 +      if (v == "rgba8" || v == "1") return VK_FORMAT_R8G8B8A8_UNORM;
++      if (v == "r11g11b10" || v == "r11g11b10f" || v == "b10g11r11" || v == "b10g11r11f")
++        return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
 +      return VK_FORMAT_UNDEFINED;
 +    }();
 +    return fmt;
++  }
++
++  static bool DuoSdrRtSupported(D3D11Device* device, VkFormat fmt, UINT bindFlags) {
++    if (fmt == VK_FORMAT_UNDEFINED)
++      return false;
++    VkFormatFeatureFlags2 req = VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT
++                              | VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BLEND_BIT;
++    if (bindFlags & D3D11_BIND_SHADER_RESOURCE)
++      req |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT;
++    DxvkFormatFeatures support = device->GetDXVKDevice()->getFormatFeatures(fmt);
++    return (support.optimal & req) == req;
 +  }
 +
 +  static bool DuoR16fRtEnabled() {
@@ -34,7 +47,7 @@ index 73a6bb1..522a474 100644
    static std::atomic<uint64_t> s_nextTextureObjectId = { 1u };
    static std::atomic<uint64_t> s_deferredMirrorEpoch = { 1u };
  
-@@ -99,6 +124,111 @@ namespace dxvk {
+@@ -99,6 +137,119 @@ namespace dxvk {
      bool isMultiPlane = (formatProperties->aspectMask & VK_IMAGE_ASPECT_PLANE_0_BIT) != 0;
      bool isColorFormat = (formatProperties->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
  
@@ -61,11 +74,15 @@ index 73a6bb1..522a474 100644
 +          ubwcFamily.Add(VK_FORMAT_R8G8_SRGB);
 +          break;
 +        case DXGI_FORMAT_R16G16B16A16_TYPELESS: {
-+          VkFormat sdrFmt = (m_desc.Width >= 256 && m_desc.Height >= 256) ? DuoSdrRtFormat() : VK_FORMAT_UNDEFINED;
-+          if (sdrFmt != VK_FORMAT_UNDEFINED) {
++          VkFormat sdrFmt = (m_desc.Width >= 256 && m_desc.Height >= 256 && m_desc.CPUAccessFlags == 0)
++            ? DuoSdrRtFormat() : VK_FORMAT_UNDEFINED;
++          if (DuoSdrRtSupported(m_device, sdrFmt, m_desc.BindFlags)) {
 +            preferredBase = sdrFmt;
 +            ubwcFamily.Add(sdrFmt);
 +            m_sdrRtOverrideFmt = sdrFmt;
++            Logger::info(str::format("D3D11: DUO_DXVK_SDR_RT narrowed R16G16B16A16_TYPELESS (",
++              m_desc.Width, "x", m_desc.Height, ", samples=", m_desc.SampleDesc.Count,
++              ", mips=", m_desc.MipLevels, ") -> VkFormat ", sdrFmt));
 +          } else {
 +            preferredBase = VK_FORMAT_R16G16B16A16_SFLOAT;
 +            ubwcFamily.Add(VK_FORMAT_R16G16B16A16_SFLOAT);
@@ -118,13 +135,17 @@ index 73a6bb1..522a474 100644
 +
 +    if (m_sdrRtOverrideFmt == VK_FORMAT_UNDEFINED &&
 +        m_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
-+        !imageInfo.shared && (m_desc.BindFlags & D3D11_BIND_RENDER_TARGET) &&
++        !imageInfo.shared && m_desc.CPUAccessFlags == 0 &&
++        (m_desc.BindFlags & D3D11_BIND_RENDER_TARGET) &&
 +        !(m_desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) &&
 +        m_desc.Width >= 256 && m_desc.Height >= 256) {
 +      VkFormat sdrFmt = DuoSdrRtFormat();
-+      if (sdrFmt != VK_FORMAT_UNDEFINED) {
++      if (DuoSdrRtSupported(m_device, sdrFmt, m_desc.BindFlags)) {
 +        imageInfo.format = sdrFmt;
 +        m_sdrRtOverrideFmt = sdrFmt;
++        Logger::info(str::format("D3D11: DUO_DXVK_SDR_RT narrowed R16G16B16A16_FLOAT (",
++          m_desc.Width, "x", m_desc.Height, ", samples=", m_desc.SampleDesc.Count,
++          ", mips=", m_desc.MipLevels, ") -> VkFormat ", sdrFmt));
 +      }
 +    }
 +
@@ -146,7 +167,7 @@ index 73a6bb1..522a474 100644
      if (isMutable && (isColorFormat || isMultiPlane)) {
        imageInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
        imageInfo.viewFormatCount = formatFamily.FormatCount;
-@@ -376,6 +506,14 @@ namespace dxvk {
+@@ -376,6 +527,14 @@ namespace dxvk {
          }
        }
  
@@ -161,7 +182,7 @@ index 73a6bb1..522a474 100644
        // Otherwise, all bit-compatible formats can be used.
        if (imageInfo.viewFormatCount == 0 && planeCount == 1) {
          auto baseFormatInfo = lookupFormatInfo(baseFormat.Format);
-@@ -394,6 +532,39 @@ namespace dxvk {
+@@ -394,6 +553,39 @@ namespace dxvk {
    }
  
  

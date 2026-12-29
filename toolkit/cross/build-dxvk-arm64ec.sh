@@ -326,6 +326,11 @@ build_all() {
             echo "Applying $(basename "$p8")..."
             (cd "$dxvk_src" && patch -p1 < "$p8")
         fi
+        local p9="$REPO/patches/dxvk/0009-d3d11-pass-profiler-and-a610-opt.patch"
+        if [ -f "$p9" ] && [ ! -f "$dxvk_src/src/dxvk/dxvk_duo_pass_profiler.h" ]; then
+            echo "Applying $(basename "$p9")..."
+            (cd "$dxvk_src" && patch -p1 < "$p9")
+        fi
         # LLVM 23 libc++ compatibility fixes:
         # 1) tightened transitive <algorithm> includes (std::transform)
         if ! grep -q '#include <algorithm>' "$dxvk_src/src/util/config/config.cpp"; then
