@@ -120,3 +120,45 @@ Following live user feedback on *Hatsune Miku: Project DIVA Mega Mix+* (`1761390
   - **`verify-global-persistence.sh`:** **`PASS=52 FAIL=0`** (`G02 Zero GPU/SMMU/kernel faults in dmesg` — **`DMESG_CLEAN`**)
   - **`duosteam-selftest` (post-reboot):** **`DUOSTEAM_SELFTEST_PASS (13/13)`** + **`DUOSTEAM_LIVE_GAMEPAD_PROBE_PASS (on=316ms off=251ms)`** (`session.vault` untouched at `0600`)
   - **MicroSD Rescue Card (`mmcblk0p2` → `/mnt/sd`) Parity Sync:** **`22/22` SHA-256 `[MATCH]`** across `duosteam`, `duosteam-selftest`, `duosteam-run`, `duosteam-real-ctl`, `duo-gamemode-ctl`, `duo-zram-backing-attach`, `duo-zram-wb-flush`, `99-zram.conf`, `duo-gamemode` sudoers, `duo-zram-wb-guard.{service,timer}` (+ `timers.target.wants` symlink), `hardware_compat_ledger.json`, all `10` DXVK 2.7.1 v2 DLLs (`arm64ec` + `x32`), and v3 `duosteam.db` (`/mnt/sd/etc/fstab` `LABEL=STORAGE /` untouched, `384 GiB` free).
+
+---
+
+## 7. DuoSteam DRS Auto-Enable Fix, Global RAM Reclamation & Startup Boot-Boost A/B (`2026-12-29`)
+
+Resolved DuoSteam's `--drs 0` DB override bug for *Hatsune Miku: Project DIVA Mega Mix+* (`1761390`) and future ledger `"drsMode": "auto"` titles, added global game-launch RAM reclamation (`crashpad_handler.exe` suppression + `duo-mem-reclaim` `process_madvise(MADV_PAGEOUT)` -> eMMC writeback), and A/B-tested Startup Boot-Boost in Balanced mode on `10.55.0.1`:
+
+### 7A. Fix 1 & Fix 2 — Adaptive DRS Auto-Enable + Global RAM Reclamation A/B (`10.55.0.1`, Balanced, 40 FPS Cap)
+
+| Workload / Metric (`10.55.0.1`) | BEFORE (`--drs 0`, old RAM stack) | AFTER (Fix 1 `--drs 1` + Fix 2 RAM Reclaim) | Delta / Verdict |
+|---|---|---|---|
+| **Miku Song Select Menu Nav (`1761390`)** | `30.45 avg` / `30.77 med` / `22.00 1%L` (`p50 32.50 ms`, `p99 43.16 ms`) | **`37.75 avg` / `39.91 med` / `23.45 1%L` (`p50 25.06 ms`, `p99 41.05 ms`)** | **`+24.0% avg`, `+29.7% med` (locked at 40 FPS cap!), `-22.9% p50 ms`** |
+| **Miku 3D Song — *Weekender Girl* (`1761390`)** | `15.34 avg` / `15.32 med` / `6.25 1%L` (`p50 65.28 ms`, `p95 82.63 ms`, `p99 160.10 ms`) | **`32.11 avg` / `34.23 med` / `8.70 1%L` (`p50 29.22 ms`, `p95 34.65 ms`, `p99 114.90 ms`)** | **`+109.3% avg (2.09×)`, `+123.4% med (2.23×)`, `-55.2% p50 ms`, `-58.1% p95 ms`** |
+| **DXVK Adaptive DRS Activity** | `0` `D3D11 DRS:` log lines (`--drs 0` override) | **`10–12` active `D3D11 DRS:` transitions (`1.0→0.875→0.75→0.625→0.50→0.75`)** | **Auto-enabled via DB v4 migration (`user_version=4`, `drsMode=auto`, `steamMode=real`)** |
+| **PipeWire Audio (`pw-top`)** | `480/48000`, `0 ERR` | **`480/48000`, `0 ERR` (`DivaMegaMix.exe` + Speaker sink)** | **Zero audio xruns PASS** |
+| **`crashpad_handler.exe` PSS** | `156.4–165.3 MiB` (`164.5 MiB` total incl. SwapPss) | **`0.0 MiB` (suppressed via `WINEDLLOVERRIDES`; opt-out `DUOSTEAM_ALLOW_CRASHPAD=1`)** | **`-165.3 MiB` eliminated; Miku runs 100% cleanly** |
+| **Pre-Game `MemAvailable` (`duo-mem-reclaim`)** | `3,560.3 MiB` (`steam.exe 579.7M`, `plasmashell 154.7M`) | **`4,106–4,201 MiB` (`steam.exe 148.2M` imm, `plasmashell 26.7M` imm, `duo-kbd 0.1M`, `2.78–2.97 s`)** | **`+546 to +641 MiB` instant RAM reclaimed -> eMMC (`zram0 mem_used = 0 B`)** |
+| **In-Game `MemAvailable` during Miku** | `319.4–438.9 MiB` (`ingame 343.5M`, `song 438.9M`) | **`701.1 MiB` (menu) / `722.1 MiB` (3D song)** | **`+283 to +403 MiB` (`2.04–2.26×`) extra live RAM headroom; `0` crashes, `0` faults** |
+| **Post-Exit Desktop & Warm Pool Stability** | Baseline | **`plasmashell`, `kwin_wayland`, `duosteam`, `steam.exe`, `wineserver` 100% alive & responsive** | **`0` crashes, `0` new `dmesg` errors** |
+
+### 7B. Fix 3 — Startup Boot-Boost Warm Launch A/B (Balanced Mode, Honest Gate)
+
+Tested back-to-back across **3 alternating pairs (`A1/B1/A2/B2/B3/A3`)** on Hatsune Miku (`1761390`, Balanced mode, warm RealSteam pool & warm Mesa shader cache):
+
+| Variant (`10.55.0.1`, Balanced) | Trial 1 (`dxgi` / `mh_1st`) | Trial 2 (`dxgi` / `mh_1st`) | Trial 3 (`dxgi` / `mh_1st`) | Median (`dxgi` / `mh_1st`) | Thermal / Clock Lifecycle |
+|---|---|---|---|---|---|
+| **A: Boot-Boost OFF (`DUOSTEAM_BOOT_BOOST_SEC=0`)** | `26.94 s` / `46.64 s` | `27.65 s` / `47.35 s` | `26.91 s` / `46.50 s` | **`26.94 s` / `46.64 s`** | `balanced`/`schedutil` already ramps A73 to `2016 MHz` under load; GPU stays `320 MHz` idle |
+| **B: Boot-Boost ON (`DUOSTEAM_BOOT_BOOST_SEC=35`)** | `27.26 s` / `46.65 s` | `21.49 s` / `40.78 s` | `27.09 s` / `46.66 s` | **`27.09 s` / `46.65 s` (`+0.01 s`)** | Cleanly boosted `performance` (`0..35s`) & restored `balanced` by `38s` (`bootboost.pid` removed), but `+2–5 °C` idle GPU heat |
+
+- **Honest Gate Verdict:** While `duo-gamemode-ctl boot-boost` and `libduo_sched.so` `DUO_SCHED_SHADER_BOOT_SEC` work cleanly with zero regressions, median warm-launch speedup on Balanced is **`+0.01 s`** (Balanced `schedutil` already hits `2016 MHz` on A73 load, and warm Mesa shader cache spawns no `dxvk-shader*` threads). Per the honest gate, **`DUOSTEAM_BOOT_BOOST_SEC` defaults to `0` (opt-in)** so cold-cache / Quiet-mode users can opt in via `DUOSTEAM_BOOT_BOOST_SEC=35` without adding unnecessary idle GPU heat to Balanced launches.
+
+### 7C. Integrated Commits, Post-Reboot Persistence & MicroSD Rescue Sync (`10.55.0.1`)
+
+- **Integrated Commits on `main` (zero binaries in git):**
+  - `4d64bb2` (`@opt-drs-ui` `650d94ba`) — `fix(duosteam)`: parse ledger `drsMode`/`steamMode`, idempotent DB v4 migration (`PRAGMA user_version=4`, Miku `1761390 -> drsMode=auto, steamMode=real`), Config `m_drsCheck` & `duosteam-selftest` Pass `[14/14]`
+  - `c40e319` (`@opt-ram-boot` `90c7afb5`) — `perf(mem,boot)`: global crashpad suppression, `duo-mem-reclaim` (`process_madvise(MADV_PAGEOUT)` -> eMMC writeback + `0440` sudoers), `duosteam-run` ledger DRS auto-honoring & opt-in startup `boot-boost` (`DUOSTEAM_BOOT_BOOST_SEC=0` default) + `DUO_SCHED_SHADER_BOOT_SEC`
+- **Post-Deployment Cold-Reboot Persistence & Rescue Parity (`10.55.0.1`):**
+  - **Cold Boot:** `13.837 s` (`2.244 s` kernel + `11.592 s` userspace, `graphical.target 9.728 s`; `vm.min_free_kbytes=65536`, `vm.watermark_scale_factor=200`, `visudo -cf` PASS)
+  - **`duo-health-check.sh`:** **`PASS=23 WARN=0 FAIL=0`**
+  - **`verify-global-persistence.sh`:** **`PASS=52 FAIL=0`** (`G02 Zero GPU/SMMU/kernel faults in dmesg` — **`DMESG_CLEAN`**)
+  - **`duosteam-selftest` (post-reboot):** **`DUOSTEAM_SELFTEST_PASS (14/14)`** (`duosteam.db` `user_version=4`, Miku `drsMode=auto` + `steamMode=real`, `session.vault` untouched at `0600`)
+  - **MicroSD Rescue Card (`mmcblk0p2` → `/mnt/sd`) Parity Sync:** **`9/9` SHA-256 `[MATCH]`** (`duosteam`, `duosteam-selftest`, `duosteam-run`, `duosteam-real-ctl`, `duo-mem-reclaim`, `duo-gamemode-ctl`, `libduo_sched.so`, `/etc/sudoers.d/duo-mem-reclaim`, and v4 SQLite online backup `duosteam.db`; `/mnt/sd/etc/fstab` SHA-256 unchanged, `384 GiB` free).
