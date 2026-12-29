@@ -29,6 +29,7 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 extern long __sysconf(int name);
@@ -95,6 +96,10 @@ static int g_steam_uclamp_max = 384;
 static int g_disable_ntsync = 0;
 static int g_offload_unity_workers = 0;
 static int g_shader_a53 = 0;
+static int g_shader_boot_sec = 0;
+static uint64_t g_start_mono_ns = 0;
+static volatile int g_shader_demote_armed = 0;
+static volatile int g_shader_boot_expired = 0;
 static int g_gui_a53 = 0;
 static volatile int g_gui_pinned_a53 = 0;
 static int g_dolphin_aggr = 0;
@@ -173,6 +178,7 @@ static void apply_uclamp_force(pid_t tid, uint32_t umin, uint32_t umax) {
 }
 
 static __thread int t_offloaded_a53 = 0;
+static __thread int t_is_dxvk_shader = 0;
 static __thread int t_pinned_big = 0;
 static __thread cpu_set_t t_big_mask;
 static __thread int t_comm_fd = -1;
@@ -228,8 +234,39 @@ static void apply_uclamp(pid_t tid, uint32_t umin, uint32_t umax) {
     syscall(SYS_sched_setattr, tid, &attr, 0U);
 }
 
+static uint64_t duo_mono_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static int in_shader_boot_boost(void) {
+    if (!g_shader_a53 || g_shader_boot_sec <= 0 || g_is_steam_daemon || g_is_wine_system) {
+        return 0;
+    }
+    if (__atomic_load_n(&g_shader_boot_expired, __ATOMIC_ACQUIRE)) {
+        return 0;
+    }
+    uint64_t now = duo_mono_ns();
+    if (now == 0 || g_start_mono_ns == 0 || now < g_start_mono_ns) {
+        return 0;
+    }
+    if ((now - g_start_mono_ns) >= (uint64_t)g_shader_boot_sec * 1000000000ULL) {
+        __atomic_store_n(&g_shader_boot_expired, 1, __ATOMIC_RELEASE);
+        return 0;
+    }
+    return 1;
+}
+
+static int shader_boot_has_expired(void) {
+    if (!g_shader_a53) return 0;
+    if (g_shader_boot_sec <= 0) return 1;
+    return !in_shader_boot_boost();
+}
+
 static void init_sched(void) {
     if (g_inited) return;
+    g_start_mono_ns = duo_mono_ns();
 
     char comm[32] = {0};
     char cmdline[512] = {0};
@@ -256,6 +293,12 @@ static void init_sched(void) {
     g_disable_ntsync = env_flag("DUO_SCHED_NO_NTSYNC", 0);
     g_offload_unity_workers = env_flag("DUO_SCHED_OFFLOAD_UNITY_WORKERS", g_disable_ntsync);
     g_shader_a53 = env_flag("DUO_SCHED_SHADER_A53", 0);
+    const char *sb = getenv("DUO_SCHED_SHADER_BOOT_SEC");
+    if (sb && *sb) {
+        int v = atoi(sb);
+        if (v > 300) v = 300;
+        if (v > 0) g_shader_boot_sec = v;
+    }
     g_gui_a53 = env_flag("DUO_SCHED_GUI_A53", 0);
     g_dolphin_aggr = env_flag("DUO_SCHED_DOLPHIN_AGGR", 0);
     const char *az_sm = getenv("DUO_SCHED_AZAHAR_SHADER_MODE");
@@ -464,6 +507,87 @@ static int is_dxvk_shader_thread(const char *name) {
     return sw(name, "dxvk-shader");
 }
 
+static void boost_dxvk_shader_tid(pid_t tid) {
+    cpu_set_t bset;
+    CPU_ZERO(&bset);
+    for (int c = 0; c < 8; ++c) CPU_SET(c, &bset);
+    syscall(SYS_sched_setaffinity, tid, sizeof(bset), &bset);
+    apply_uclamp_force(tid, 640, 1024);
+    setpriority(PRIO_PROCESS, (id_t)(tid ? tid : syscall(SYS_gettid)), 0);
+}
+
+static void demote_dxvk_shader_tid(pid_t tid) {
+    if (g_a53_mask_valid) {
+        syscall(SYS_sched_setaffinity, tid, sizeof(g_a53_mask), &g_a53_mask);
+    }
+    apply_uclamp_force(tid, 0, 512);
+    setpriority(PRIO_PROCESS, (id_t)(tid ? tid : syscall(SYS_gettid)), 10);
+}
+
+static void demote_all_dxvk_shader_threads(void) {
+    if (!g_shader_a53 || !g_a53_offload || !g_a53_mask_valid) return;
+    DIR *d = opendir("/proc/self/task");
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+        pid_t tid = (pid_t)atoi(de->d_name);
+        if (tid <= 0) continue;
+        char cpath[64];
+        char tcomm[32] = {0};
+        snprintf(cpath, sizeof(cpath), "/proc/self/task/%d/comm", (int)tid);
+        int cfd = __open(cpath, O_RDONLY);
+        if (cfd < 0) continue;
+        ssize_t cn = read(cfd, tcomm, sizeof(tcomm) - 1);
+        __close(cfd);
+        while (cn > 0 && (tcomm[cn - 1] == '\n' || tcomm[cn - 1] == '\r')) tcomm[--cn] = '\0';
+        if (tcomm[0] && is_dxvk_shader_thread(tcomm)) {
+            demote_dxvk_shader_tid(tid);
+        }
+    }
+    closedir(d);
+}
+
+static void *shader_demote_worker(void *arg) {
+    (void)arg;
+    if (g_a53_mask_valid) {
+        syscall(SYS_sched_setaffinity, 0, sizeof(g_a53_mask), &g_a53_mask);
+    }
+    uint64_t target_ns = g_start_mono_ns + (uint64_t)g_shader_boot_sec * 1000000000ULL;
+    struct timespec ts;
+    ts.tv_sec = (time_t)(target_ns / 1000000000ULL);
+    ts.tv_nsec = (long)(target_ns % 1000000000ULL);
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {
+        /* wait for boot-boost deadline */
+    }
+    __atomic_store_n(&g_shader_boot_expired, 1, __ATOMIC_RELEASE);
+    demote_all_dxvk_shader_threads();
+    return NULL;
+}
+
+static void arm_shader_demote_timer(void) {
+    if (!in_shader_boot_boost()) return;
+    if (__atomic_exchange_n(&g_shader_demote_armed, 1, __ATOMIC_ACQ_REL)) return;
+    typedef int (*real_pc_t)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+    static real_pc_t real_pc = NULL;
+    if (!real_pc) real_pc = (real_pc_t)dlsym(RTLD_NEXT, "pthread_create");
+    if (!real_pc) {
+        __atomic_store_n(&g_shader_demote_armed, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    pthread_attr_t attr;
+    pthread_t th;
+    if (pthread_attr_init(&attr) == 0) {
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        if (real_pc(&th, &attr, shader_demote_worker, NULL) != 0) {
+            __atomic_store_n(&g_shader_demote_armed, 0, __ATOMIC_RELEASE);
+        }
+        pthread_attr_destroy(&attr);
+    } else {
+        __atomic_store_n(&g_shader_demote_armed, 0, __ATOMIC_RELEASE);
+    }
+}
+
 /* Wave 13 v3.1: Once main_tid is pinned to Core 4 (DUO_SCHED_MAIN_PIN=1), move all existing
  * non-main BIG-core worker threads (e.g. DivaMegaMix.exe secondary workers) off Core 4 onto
  * g_worker_mask (default BIG Cores 6-7) so Core 4 stays 100% uncontested for the main loop
@@ -493,8 +617,12 @@ static void isolate_existing_workers(pid_t main_tid, pid_t self_tid) {
                 continue;
             }
             if (is_dxvk_shader_thread(tcomm) && g_a53_offload && g_a53_mask_valid) {
-                syscall(SYS_sched_setaffinity, tid, sizeof(g_a53_mask), &g_a53_mask);
-                apply_uclamp_force(tid, 0, 512);
+                if (in_shader_boot_boost()) {
+                    boost_dxvk_shader_tid(tid);
+                    arm_shader_demote_timer();
+                } else {
+                    demote_dxvk_shader_tid(tid);
+                }
                 continue;
             }
             if (is_realtime_audio(tcomm)) {
@@ -579,11 +707,18 @@ static void classify_and_apply(pid_t tid, const char *name) {
         return;
     }
     if (g_a53_offload && g_a53_mask_valid && is_dxvk_shader_thread(name)) {
-        if (syscall(SYS_sched_setaffinity, tid, sizeof(g_a53_mask), &g_a53_mask) == 0 && is_self) {
-            t_offloaded_a53 = 1;
+        if (is_self) {
+            t_is_dxvk_shader = 1;
         }
-        apply_uclamp_force(tid, 0, 512);
-        setpriority(PRIO_PROCESS, (id_t)(tid ? tid : syscall(SYS_gettid)), 5);
+        if (in_shader_boot_boost()) {
+            boost_dxvk_shader_tid(tid);
+            arm_shader_demote_timer();
+        } else {
+            if (is_self) {
+                t_offloaded_a53 = 1;
+            }
+            demote_dxvk_shader_tid(tid);
+        }
         return;
     }
     if (g_a53_offload && g_a53_mask_valid && is_a53_background(name)) {
@@ -763,11 +898,24 @@ int pthread_setname_np(pthread_t thread, const char *name) {
     static real_fn_t real_fn = NULL;
     if (!real_fn) real_fn = (real_fn_t)dlsym(RTLD_NEXT, "pthread_setname_np");
     int rc = real_fn ? real_fn(thread, name) : ENOSYS;
-    if (rc == 0 && (is_a53_background(name) || is_unity_bg_worker(name) || is_dxvk_shader_thread(name)) && g_a53_offload && g_a53_mask_valid) {
+    if (rc == 0 && (is_a53_background(name) || is_unity_bg_worker(name)) && g_a53_offload && g_a53_mask_valid) {
         typedef int (*real_aff_t)(pthread_t, size_t, const cpu_set_t *);
         static real_aff_t real_aff = NULL;
         if (!real_aff) real_aff = (real_aff_t)dlsym(RTLD_NEXT, "pthread_setaffinity_np");
         if (real_aff) real_aff(thread, sizeof(g_a53_mask), &g_a53_mask);
+    } else if (rc == 0 && is_dxvk_shader_thread(name) && g_a53_offload && g_a53_mask_valid) {
+        typedef int (*real_aff_t)(pthread_t, size_t, const cpu_set_t *);
+        static real_aff_t real_aff = NULL;
+        if (!real_aff) real_aff = (real_aff_t)dlsym(RTLD_NEXT, "pthread_setaffinity_np");
+        if (in_shader_boot_boost()) {
+            cpu_set_t bset;
+            CPU_ZERO(&bset);
+            for (int c = 0; c < 8; ++c) CPU_SET(c, &bset);
+            if (real_aff) real_aff(thread, sizeof(bset), &bset);
+            arm_shader_demote_timer();
+        } else {
+            if (real_aff) real_aff(thread, sizeof(g_a53_mask), &g_a53_mask);
+        }
     } else if (rc == 0 && g_dxvk_pin && !g_is_steam_daemon) {
         int dxvk_core = -1;
         if (sw(name, "dxvk-cs")) dxvk_core = 5;
@@ -807,7 +955,7 @@ int sched_setaffinity(pid_t pid, size_t cpusetsize, const cpu_set_t *mask) {
     }
     int is_self = (pid == 0 || pid == (pid_t)syscall(SYS_gettid));
     if (is_self) {
-        if (t_offloaded_a53 && g_a53_offload && g_a53_mask_valid)
+        if ((t_offloaded_a53 || (t_is_dxvk_shader && shader_boot_has_expired())) && g_a53_offload && g_a53_mask_valid)
             return (int)syscall(SYS_sched_setaffinity, pid, sizeof(g_a53_mask), &g_a53_mask);
         if (t_pinned_big && (g_big_pin || g_dxvk_pin || g_azahar_shader_mode == 2))
             return (int)syscall(SYS_sched_setaffinity, pid, sizeof(t_big_mask), &t_big_mask);
@@ -889,7 +1037,7 @@ int pthread_setaffinity_np(pthread_t thread, size_t cpusetsize, const cpu_set_t 
         return real_fn ? real_fn(thread, sizeof(g_a53_mask), &g_a53_mask) : ENOSYS;
     }
     if (pthread_equal(thread, pthread_self())) {
-        if (t_offloaded_a53 && g_a53_offload && g_a53_mask_valid)
+        if ((t_offloaded_a53 || (t_is_dxvk_shader && shader_boot_has_expired())) && g_a53_offload && g_a53_mask_valid)
             return syscall(SYS_sched_setaffinity, 0, sizeof(g_a53_mask), &g_a53_mask) == 0 ? 0 : errno;
         if (t_pinned_big && (g_big_pin || g_dxvk_pin || g_azahar_shader_mode == 2))
             return syscall(SYS_sched_setaffinity, 0, sizeof(t_big_mask), &t_big_mask) == 0 ? 0 : errno;

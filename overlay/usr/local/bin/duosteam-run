@@ -58,9 +58,16 @@ LEDGER_DRS_MODE=""
 DRS_TARGET_FPS_EXPLICIT="0"
 if [ -n "${DUO_DXVK_DRS_TARGET_FPS:-}" ]; then
     DRS_TARGET_FPS_EXPLICIT="1"
+    DRS_SET="1"
     if [ "${DUO_DXVK_DRS_TARGET_FPS}" != "0" ]; then
         DRS_ENABLE="1"
+    else
+        DRS_ENABLE="0"
     fi
+fi
+SHADER_BOOT_SEC_EXPLICIT="0"
+if [ -n "${DUO_SCHED_SHADER_BOOT_SEC:-}" ]; then
+    SHADER_BOOT_SEC_EXPLICIT="1"
 fi
 DRS_MIN_SCALE_EXPLICIT="0"
 if [ -n "${DUO_DXVK_DRS_MIN_SCALE:-}" ]; then DRS_MIN_SCALE_EXPLICIT="1"; fi
@@ -401,11 +408,24 @@ prescan_custom_override() {
             ;;
         DUO_DXVK_DRS_TARGET_FPS)
             DRS_TARGET_FPS_EXPLICIT="1"
+            DRS_SET="1"
             if [ -n "$v" ] && [ "$v" != "0" ]; then
                 DRS_ENABLE="1"
             else
                 DRS_ENABLE="0"
             fi
+            ;;
+        DUOSTEAM_ALLOW_CRASHPAD)
+            DUOSTEAM_ALLOW_CRASHPAD="$v"
+            ;;
+        DUOSTEAM_MEM_RECLAIM)
+            DUOSTEAM_MEM_RECLAIM="$v"
+            ;;
+        DUOSTEAM_BOOT_BOOST_SEC)
+            DUOSTEAM_BOOT_BOOST_SEC="$v"
+            ;;
+        DUO_SCHED_SHADER_BOOT_SEC)
+            SHADER_BOOT_SEC_EXPLICIT="1"
             ;;
         DUO_DXVK_DRS_MIN_SCALE)
             DRS_MIN_SCALE_EXPLICIT="1"
@@ -3354,15 +3374,20 @@ else
             ;;
     esac
 
-    # Global Crash-Dialog & Browser Hijack Guard:
+    # Global Crash-Dialog, Crash-Uploader & Browser Hijack Guard:
     # - Disable winedbg.exe so Wine never hangs on interactive crash modals (opt-out: DUOSTEAM_ALLOW_WINEDBG=1).
     # - Disable winebrowser.exe so EULA/Privacy dialogs never spawn orphaned firefox-esr windows
     #   (opt-out: DUOSTEAM_ALLOW_WINEBROWSER=1).
+    # - Disable idle background crash-uploader daemons (crashpad_handler.exe, CrashReportClient.exe,
+    #   UnityCrashHandler64/32.exe; reclaims ~156 MiB RAM on DivaMegaMix) (opt-out: DUOSTEAM_ALLOW_CRASHPAD=1).
     if [ "${DUOSTEAM_ALLOW_WINEDBG:-0}" != "1" ]; then
         RENV["WINEDLLOVERRIDES"]="${RENV[WINEDLLOVERRIDES]};winedbg.exe=d"
     fi
     if [ "${DUOSTEAM_ALLOW_WINEBROWSER:-0}" != "1" ]; then
         RENV["WINEDLLOVERRIDES"]="${RENV[WINEDLLOVERRIDES]};winebrowser.exe="
+    fi
+    if [ "${DUOSTEAM_ALLOW_CRASHPAD:-0}" != "1" ]; then
+        RENV["WINEDLLOVERRIDES"]="${RENV[WINEDLLOVERRIDES]};crashpad_handler.exe=d;CrashReportClient.exe=d;UnityCrashHandler64.exe=d;UnityCrashHandler32.exe=d"
     fi
 
     # Official Steam.exe runtime (ToS-clean shared steam-real-prefix):
@@ -3501,6 +3526,27 @@ elif [ "$USE_MH_VK_PACER" = "1" ]; then
     # Zero-HUD, zero-LD_PRELOAD Vulkan implicit layer pacing for production user launches (--mangohud 0)
     RENV["MANGOHUD"]="1"
     RENV["MANGOHUD_CONFIG"]="no_display,fps_limit=${EFF_FPS_CAP},fps_limit_method=${EFF_FPS_METHOD}"
+fi
+
+# Startup Boot-Boost (opt-in via DUOSTEAM_BOOT_BOOST_SEC=1..60; default 0 per Balanced warm-launch A/B gate):
+# When enabled, temporarily lifts Balanced CPU/GPU clocks to max (2016 MHz A73 / 950 MHz GPU) via
+# duo-gamemode-ctl boot-boost and keeps dxvk-shader* compiler threads on BIG+LITTLE 0-7 via
+# DUO_SCHED_SHADER_BOOT_SEC during initial load, then restores Balanced clocks and demotes dxvk-shader* to A53 0-3 (nice 10).
+EFF_BOOT_BOOST_SEC="0"
+_raw_bb="${DUOSTEAM_BOOT_BOOST_SEC:-0}"
+if [[ "$_raw_bb" =~ ^[0-9]+$ ]] && [ "$_raw_bb" -gt 0 ]; then
+    if [ "$_raw_bb" -gt 60 ]; then
+        EFF_BOOT_BOOST_SEC="60"
+    else
+        EFF_BOOT_BOOST_SEC="$_raw_bb"
+    fi
+fi
+if [ "$EFF_BOOT_BOOST_SEC" -gt 0 ] && [ "$RUNTIME_KIND" = "wine-pe" ] && { [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ]; }; then
+    if [ "$SHADER_BOOT_SEC_EXPLICIT" = "0" ]; then
+        RENV["DUO_SCHED_SHADER_BOOT_SEC"]="$EFF_BOOT_BOOST_SEC"
+    elif [ -n "${DUO_SCHED_SHADER_BOOT_SEC:-}" ]; then
+        RENV["DUO_SCHED_SHADER_BOOT_SEC"]="$DUO_SCHED_SHADER_BOOT_SEC"
+    fi
 fi
 
 # Safely merge DUOSTEAM_CUSTOM_ENV (newline/semicolon separated KEY=VAL) & --env args without eval
@@ -4905,6 +4951,15 @@ if [ "$A73_PIN" = "1" ] && [ "$GAMEMODE_OWNER" = "self" ] && [ -x "$GAMEMODE_HEL
     fi
 fi
 
+# Non-blocking Startup Boot-Boost clock lift (safe no-op if gamemode inactive or already max)
+if [ "$A73_PIN" = "1" ] && [ "$EFF_BOOT_BOOST_SEC" -gt 0 ] && [ -x "$GAMEMODE_HELPER" ]; then
+    if [ "$(id -u)" -eq 0 ]; then
+        "$GAMEMODE_HELPER" boot-boost "$EFF_BOOT_BOOST_SEC" >/dev/null 2>&1 &
+    else
+        sudo -n "$GAMEMODE_HELPER" boot-boost "$EFF_BOOT_BOOST_SEC" >/dev/null 2>&1 &
+    fi
+fi
+
 # Export validated environment
 for k in "${!RENV[@]}"; do
     export "$k=${RENV[$k]}"
@@ -4961,13 +5016,23 @@ fi
 
 # Promote non-NTSync steam-real-prefix wineserver onto BIG A73 4-7, prune idle CrRendererMain,
 # and pause CrGpuMain while the game runs (guaranteed SIGCONT + demote in cleanup() trap!).
+MEM_RECLAIM_SPAWNED="0"
 if [ "$STEAM_MODE" = "real" ] && [ "$BIN_KIND" = "windows-pe" ] && [ -x /usr/local/libexec/duosteam-real-ctl ]; then
     if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
         PROFILE_GAME_ENTER_START_MS="$(_profile_now_ms)"
     fi
-    /usr/local/libexec/duosteam-real-ctl game-enter --prefix "$PREFIX" >/dev/null 2>&1 || true
+    /usr/local/libexec/duosteam-real-ctl game-enter --prefix "$PREFIX" >/dev/null 2>&1 && MEM_RECLAIM_SPAWNED="1" || true
     if [ "${DUOSTEAM_PROFILE_LOAD:-0}" = "1" ]; then
         PROFILE_GAME_ENTER_DONE_MS="$(_profile_now_ms)"
+    fi
+fi
+
+# Non-blocking proactive cold-page reclamation (MADV_PAGEOUT -> zram0 -> eMMC writeback; opt-out: DUOSTEAM_MEM_RECLAIM=0)
+if [ "$MEM_RECLAIM_SPAWNED" = "0" ] && [ "${DUOSTEAM_MEM_RECLAIM:-1}" != "0" ] && [ -x /usr/local/sbin/duo-mem-reclaim ]; then
+    if [ "$(id -u)" -eq 0 ]; then
+        /usr/local/sbin/duo-mem-reclaim --game-enter --include-steam >/dev/null 2>&1 &
+    else
+        sudo -n /usr/local/sbin/duo-mem-reclaim --game-enter --include-steam >/dev/null 2>&1 &
     fi
 fi
 

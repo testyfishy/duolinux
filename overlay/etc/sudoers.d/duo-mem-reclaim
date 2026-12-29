@@ -1,0 +1,2 @@
+# Allow duo user (duosteam-real-ctl / duosteam-run) to proactively page out cold anonymous pages of idle daemons
+duo ALL=(root) NOPASSWD: /usr/local/sbin/duo-mem-reclaim

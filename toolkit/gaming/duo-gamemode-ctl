@@ -18,6 +18,7 @@ CUSTOM_PROFILE_OVERRIDE="$STATE_DIR/custom-profile-override"
 CUSTOM_PROFILE_DIR="/run/duo-gamepad-profiles"
 ACTIVE_PROFILE="$STATE_DIR/active-profile"
 PMQOS_PID_FILE="$STATE_DIR/pmqos.pid"
+BOOTBOOST_PID_FILE="/run/duo-gamemode.bootboost.pid"
 PMQOS_DEV="/dev/cpu_dma_latency"
 SYS_FAN_PROFILE="/etc/duo/fan-profile"
 SYS_GAMEPAD_LAYOUT="/etc/duo/gamepad-layout"
@@ -132,6 +133,26 @@ stop_legacy_pmqos_holder() {
         fi
     fi
     rm -f "$PMQOS_PID_FILE"
+}
+
+stop_boot_boost() {
+    # Cleanly terminate any active detached Startup Boot-Boost timer without risking recycled PIDs.
+    if [ -r "$BOOTBOOST_PID_FILE" ]; then
+        local pid
+        pid="$(tr -d ' \t\r\n' < "$BOOTBOOST_PID_FILE" 2>/dev/null || true)"
+        rm -f "$BOOTBOOST_PID_FILE"
+        if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+            local cmdline=""
+            cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+            case "$cmdline" in
+                *duo-gamemode-ctl*|*bash*|*sleep*)
+                    kill -TERM "$pid" 2>/dev/null || true
+                    ;;
+            esac
+        fi
+    else
+        rm -f "$BOOTBOOST_PID_FILE"
+    fi
 }
 
 set_a73_deep_idle_disable() {
@@ -446,6 +467,7 @@ apply_profile_clocks() {
 }
 
 restore_originals() {
+    stop_boot_boost
     restore_input_profile
     stop_legacy_pmqos_holder
     set_a73_deep_idle_disable 0
@@ -549,6 +571,7 @@ case "$CMD" in
             switch_input_to_gamepad "$INPUT_TARGET"
             if [ -n "$EXPLICIT_PROF" ]; then
                 # Explicit profile override (e.g. --max) upgrades an already-active session immediately
+                stop_boot_boost
                 PROF="$(resolve_profile "$EXPLICIT_PROF")"
                 apply_profile_clocks "$PROF"
             fi
@@ -581,7 +604,56 @@ case "$CMD" in
     get-layout)
         resolve_gamepad_layout ""
         ;;
+    boot-boost)
+        BB_RAW="${2:-35}"
+        if ! [[ "$BB_RAW" =~ ^[0-9]+$ ]]; then
+            echo "ERROR: Invalid boot-boost duration '${BB_RAW}' (expected integer seconds 1..60)" >&2
+            exit 2
+        fi
+        BB_SECS="$BB_RAW"
+        if [ "$BB_SECS" -lt 1 ]; then
+            BB_SECS=1
+        elif [ "$BB_SECS" -gt 60 ]; then
+            BB_SECS=60
+        fi
+        COUNT=$(cat "$LOCK_FILE" 2>/dev/null || echo 0)
+        [[ "$COUNT" =~ ^[0-9]+$ ]] || COUNT=0
+        if [ "$COUNT" -le 0 ]; then
+            stop_boot_boost
+            exit 0
+        fi
+        USER_PROF="$(resolve_profile "")"
+        if [ "$USER_PROF" = "performance" ]; then
+            stop_boot_boost
+            exit 0
+        fi
+        stop_boot_boost
+        apply_profile_clocks "performance"
+        (
+            exec 9>&-
+            sleep "$BB_SECS" &
+            SLEEP_PID=$!
+            trap 'kill "$SLEEP_PID" 2>/dev/null || true; exit 0' TERM INT
+            wait "$SLEEP_PID" 2>/dev/null || true
+            exec 8>"$FLOCK_FILE"
+            flock -x 8
+            CUR_OWNER="$(tr -d ' \t\r\n' < "$BOOTBOOST_PID_FILE" 2>/dev/null || true)"
+            if [ "$CUR_OWNER" != "$BASHPID" ]; then
+                exit 0
+            fi
+            rm -f "$BOOTBOOST_PID_FILE"
+            COUNT_NOW="$(cat "$LOCK_FILE" 2>/dev/null || echo 0)"
+            [[ "$COUNT_NOW" =~ ^[0-9]+$ ]] || COUNT_NOW=0
+            if [ "$COUNT_NOW" -gt 0 ]; then
+                RESTORE_PROF="$(resolve_profile "")"
+                apply_profile_clocks "$RESTORE_PROF"
+            fi
+        ) </dev/null >/dev/null 2>&1 9>&- &
+        BB_PID=$!
+        printf '%s\n' "$BB_PID" > "$BOOTBOOST_PID_FILE"
+        ;;
     refresh)
+        stop_boot_boost
         COUNT=$(cat "$LOCK_FILE" 2>/dev/null || echo 0)
         [[ "$COUNT" =~ ^[0-9]+$ ]] || COUNT=0
         if [ "$COUNT" -gt 0 ]; then
@@ -600,7 +672,7 @@ case "$CMD" in
         fi
         ;;
     *)
-        echo "Usage: duo-gamemode-ctl on [quiet|balanced|performance|max] [labels|xbox|<yaml_path>] | on-quiet | on-balanced | on-max | apply-profile <yaml_path> | init-profile-dir | set-layout <labels|xbox> | get-layout | refresh | off" >&2
+        echo "Usage: duo-gamemode-ctl on [quiet|balanced|performance|max] [labels|xbox|<yaml_path>] | on-quiet | on-balanced | on-max | boot-boost [seconds] | apply-profile <yaml_path> | init-profile-dir | set-layout <labels|xbox> | get-layout | refresh | off" >&2
         exit 2
         ;;
 esac
