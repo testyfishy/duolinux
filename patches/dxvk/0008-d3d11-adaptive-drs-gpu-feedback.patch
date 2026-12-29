@@ -454,10 +454,10 @@ index 1b4f8a9..7a16b0b 100644
              D3D11CommonShader*      pShaderModule,
 diff --git a/src/d3d11/d3d11_duo_drs.cpp b/src/d3d11/d3d11_duo_drs.cpp
 new file mode 100644
-index 0000000..0844540
+index 0000000..4704505
 --- /dev/null
 +++ b/src/d3d11/d3d11_duo_drs.cpp
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,384 @@
 +#include <algorithm>
 +#include <cmath>
 +#include <string>
@@ -519,7 +519,7 @@ index 0000000..0844540
 +
 +    m_targetFps = std::clamp(targetFps, 10.0f, 240.0f);
 +    m_targetMs  = 1000.0 / double(m_targetFps);
-+    m_minScale  = std::clamp(DuoParseFloatEnv("DUO_DXVK_DRS_MIN_SCALE", 0.50f), 0.375f, 1.00f);
++    m_minScale  = std::clamp(DuoParseFloatEnv("DUO_DXVK_DRS_MIN_SCALE", 0.50f), 0.3125f, 1.00f);
 +    m_maxScale  = std::clamp(DuoParseFloatEnv("DUO_DXVK_DRS_MAX_SCALE", 1.00f), m_minScale, 1.00f);
 +
 +    bool hasHyst = false, hasDown = false, hasUp = false;
@@ -539,10 +539,12 @@ index 0000000..0844540
 +    m_evictIdleFrames = evictVal <= 0 ? 0ull : uint64_t(std::clamp(evictVal, 120, 36000));
 +
 +    m_prealloc   = DuoParseBoolEnv("DUO_DXVK_DRS_PREALLOC");
++    m_minWidth   = uint32_t(std::clamp(DuoParseIntEnv("DUO_DXVK_DRS_MIN_WIDTH", 1280), 512, 3840));
++    m_minHeight  = uint32_t(std::clamp(DuoParseIntEnv("DUO_DXVK_DRS_MIN_HEIGHT", 720), 288, 2160));
 +    m_logEnabled = DuoParseBoolEnv("DUO_DXVK_DRS_LOG");
 +
 +    static constexpr float kLadder[kDuoDrsMaxTiers] = {
-+      0.375f, 0.50f, 0.625f, 0.75f, 0.875f, 1.00f
++      0.3125f, 0.375f, 0.4375f, 0.50f, 0.625f, 0.75f, 0.875f, 1.00f
 +    };
 +
 +    m_tiers.reserve(kDuoDrsMaxTiers);
@@ -571,7 +573,7 @@ index 0000000..0844540
 +      " ms, min=", m_minScale, ", max=", m_maxScale,
 +      ", down=", m_downFrames, ", up=", m_upFrames,
 +      ", evict=", m_evictIdleFrames, ", prealloc=", m_prealloc ? 1 : 0,
-+      ", tiers=", m_tiers.size(), ", log=", m_logEnabled ? 1 : 0, ")"));
++      ", minDim=", m_minWidth, "x", m_minHeight, ", tiers=", m_tiers.size(), ", log=", m_logEnabled ? 1 : 0, ")"));
 +  }
 +
 +
@@ -842,10 +844,10 @@ index 0000000..0844540
 +}
 diff --git a/src/d3d11/d3d11_duo_drs.h b/src/d3d11/d3d11_duo_drs.h
 new file mode 100644
-index 0000000..fccaa62
+index 0000000..c754f53
 --- /dev/null
 +++ b/src/d3d11/d3d11_duo_drs.h
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,141 @@
 +#pragma once
 +
 +#include <atomic>
@@ -862,7 +864,7 @@ index 0000000..fccaa62
 +  class D3D11CommonTexture;
 +  class D3D11ImmediateContext;
 +
-+  constexpr uint32_t kDuoDrsMaxTiers = 6u;
++  constexpr uint32_t kDuoDrsMaxTiers = 8u;
 +  constexpr uint32_t kDuoDrsTierSlotCount = kDuoDrsMaxTiers + 1u;
 +  constexpr uint64_t kDuoDrsEvictIdleFrames = 600ull;
 +
@@ -904,6 +906,14 @@ index 0000000..fccaa62
 +
 +    uint32_t GetTierCount() const {
 +      return uint32_t(m_tiers.size());
++    }
++
++    uint32_t GetMinWidth() const {
++      return m_minWidth;
++    }
++
++    uint32_t GetMinHeight() const {
++      return m_minHeight;
 +    }
 +
 +    uint32_t GetCurrentTierIndex() const {
@@ -951,6 +961,8 @@ index 0000000..fccaa62
 +    uint32_t  m_downFrames = 25u;
 +    uint32_t  m_upFrames = 120u;
 +    uint64_t  m_evictIdleFrames = kDuoDrsEvictIdleFrames;
++    uint32_t  m_minWidth = 1280u;
++    uint32_t  m_minHeight = 720u;
 +
 +    std::vector<float>    m_tiers;
 +    uint32_t              m_currentTier = 0u;
@@ -1041,7 +1053,7 @@ index 0b963ae..07fb948 100644
    }
  
 diff --git a/src/d3d11/d3d11_texture.cpp b/src/d3d11/d3d11_texture.cpp
-index 8a060a2..2e57e82 100644
+index 8a060a2..c1797e8 100644
 --- a/src/d3d11/d3d11_texture.cpp
 +++ b/src/d3d11/d3d11_texture.cpp
 @@ -60,6 +60,37 @@ namespace dxvk {
@@ -1053,7 +1065,7 @@ index 8a060a2..2e57e82 100644
 +    if (v.empty()) return 1.0f;
 +    try {
 +      float f = std::stof(v);
-+      if (f >= 0.25f && f < 0.995f) return f;
++      if (f >= 0.125f && f < 0.995f) return f;
 +    } catch (...) {}
 +    return 1.0f;
 +  }
@@ -1082,7 +1094,7 @@ index 8a060a2..2e57e82 100644
    static bool DuoR16fRtEnabled() {
      static const bool enabled = [] {
        std::string v = env::getEnvVar("DUO_DXVK_R16F_RT");
-@@ -110,6 +141,53 @@ namespace dxvk {
+@@ -110,6 +141,55 @@ namespace dxvk {
      imageInfo.initialLayout   = VK_IMAGE_LAYOUT_UNDEFINED;
      imageInfo.shared          = vkImage != VK_NULL_HANDLE;
  
@@ -1111,8 +1123,9 @@ index 8a060a2..2e57e82 100644
 +        isPostHdr = (scale < 0.995f);
 +      }
 +      if (scale < 0.995f) {
-+        uint32_t sw = std::max(64u, (uint32_t(m_desc.Width * scale + 0.5f) + 1u) & ~1u);
-+        uint32_t sh = std::max(64u, (uint32_t(m_desc.Height * scale + 0.5f) + 1u) & ~1u);
++        const uint32_t minExt = isPostHdr ? 32u : 64u;
++        uint32_t sw = std::max(minExt, (uint32_t(m_desc.Width * scale + 0.5f) + 1u) & ~1u);
++        uint32_t sh = std::max(minExt, (uint32_t(m_desc.Height * scale + 0.5f) + 1u) & ~1u);
 +        imageInfo.extent.width  = sw;
 +        imageInfo.extent.height = sh;
 +        m_duoScaleX.store(float(sw) / float(m_desc.Width), std::memory_order_relaxed);
@@ -1123,7 +1136,8 @@ index 8a060a2..2e57e82 100644
 +        }
 +      } else if (m_device->GetDrsController().IsEnabled() &&
 +                 m_desc.ArraySize == 1 &&
-+                 m_desc.Width >= 1280 && m_desc.Height >= 720 &&
++                 m_desc.Width >= m_device->GetDrsController().GetMinWidth() &&
++                 m_desc.Height >= m_device->GetDrsController().GetMinHeight() &&
 +                 m_desc.Width != m_desc.Height &&
 +                 m_11on12.Resource == nullptr &&
 +                 !(m_desc.MiscFlags & (D3D11_RESOURCE_MISC_TEXTURECUBE |
@@ -1136,7 +1150,7 @@ index 8a060a2..2e57e82 100644
      // Normalise hSharedhandle to INVALID_HANDLE_VALUE to allow passing in nullptr
      if (hSharedHandle == nullptr)
        hSharedHandle = INVALID_HANDLE_VALUE;
-@@ -417,10 +495,65 @@ namespace dxvk {
+@@ -417,10 +497,65 @@ namespace dxvk {
      if (m_11on12.Resource != nullptr)
        vkImage = VkImage(m_11on12.VulkanHandle);
  
@@ -1204,7 +1218,7 @@ index 8a060a2..2e57e82 100644
  
      if (m_mapMode == D3D11_COMMON_TEXTURE_MAP_MODE_DIRECT) {
        m_mapStorage = m_image->storage();
-@@ -437,7 +570,157 @@ namespace dxvk {
+@@ -437,7 +572,157 @@ namespace dxvk {
    
    
    D3D11CommonTexture::~D3D11CommonTexture() {
@@ -1363,7 +1377,7 @@ index 8a060a2..2e57e82 100644
    }
    
    
-@@ -577,20 +860,35 @@ namespace dxvk {
+@@ -577,20 +862,35 @@ namespace dxvk {
      if (!m_ubwcNarrowed.load(std::memory_order_acquire))
        return;
  
@@ -1835,7 +1849,7 @@ index aa4fcc2..026f4e2 100644
    
    /**
 diff --git a/src/dxbc/dxbc_compiler.cpp b/src/dxbc/dxbc_compiler.cpp
-index f6b16f4..2cae458 100644
+index f6b16f4..2743e8a 100644
 --- a/src/dxbc/dxbc_compiler.cpp
 +++ b/src/dxbc/dxbc_compiler.cpp
 @@ -1,7 +1,31 @@
@@ -1856,7 +1870,7 @@ index f6b16f4..2cae458 100644
 +        if (v.empty()) return false;
 +        try {
 +          float f = std::stof(v);
-+          return gtZero ? (f > 0.0f) : (f >= 0.25f && f < 0.995f);
++          return gtZero ? (f > 0.0f) : (f >= 0.125f && f < 0.995f);
 +        } catch (...) { return false; }
 +      };
 +      return hasScale("DUO_DXVK_DRS_TARGET_FPS", true)
