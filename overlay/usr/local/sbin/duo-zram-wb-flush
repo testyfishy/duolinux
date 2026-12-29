@@ -10,10 +10,10 @@
 set -u
 
 ZRAM_MEM_LIMIT_BYTES="${DUO_ZRAM_MEM_LIMIT_BYTES:-939524096}" # 896 MiB hard zspages ceiling
-ZRAM_HIGH_BYTES="${DUO_ZRAM_WB_HIGH_BYTES:-402653184}"        # 384 MiB moderate writeback trigger
-ZRAM_CRIT_BYTES="${DUO_ZRAM_WB_CRIT_BYTES:-671088640}"        # 640 MiB critical flush trigger
-MEM_AVAIL_LOW_KB="${DUO_ZRAM_MEM_AVAIL_LOW_KB:-1228800}"      # 1200 MiB MemAvailable trigger
-MEM_AVAIL_CRIT_KB="${DUO_ZRAM_MEM_AVAIL_CRIT_KB:-768000}"     # 750 MiB critical MemAvailable trigger
+ZRAM_HIGH_BYTES="${DUO_ZRAM_WB_HIGH_BYTES:-402653184}"        # 384 MiB moderate writeback trigge
+ZRAM_CRIT_BYTES="${DUO_ZRAM_WB_CRIT_BYTES:-671088640}"        # 640 MiB critical flush trigge
+MEM_AVAIL_LOW_KB="${DUO_ZRAM_MEM_AVAIL_LOW_KB:-1228800}"      # 1200 MiB MemAvailable trigge
+MEM_AVAIL_CRIT_KB="${DUO_ZRAM_MEM_AVAIL_CRIT_KB:-768000}"     # 750 MiB critical MemAvailable trigge
 
 read_mem_avail_kb() {
     local key val _unit
@@ -48,6 +48,11 @@ read -r BD < /sys/block/zram0/backing_dev 2>/dev/null || BD="none"
 [ "$BD" != "none" ] && [ -n "$BD" ] || exit 0
 
 if [ "${1:-}" = "--guard" ]; then
+    # Fast-path exit when zram0 holds <16 MiB compressed pages: avoids 1.38s/8s full-slot scans
+    # across 2.8M empty zram0 slots during high-RAM games when MemAvailable < 1200 MiB.
+    if [ "${ZRAM_MEM_USED:-0}" -lt 16777216 ]; then
+        exit 0
+    fi
     read_mem_avail_kb
     if [ "$ZRAM_MEM_USED" -le "$ZRAM_HIGH_BYTES" ] && [ "$MEM_AVAIL_KB" -ge "$MEM_AVAIL_LOW_KB" ]; then
         exit 0

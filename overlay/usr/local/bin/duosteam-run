@@ -71,8 +71,18 @@ if [ -n "${DUO_SCHED_SHADER_BOOT_SEC:-}" ]; then
 fi
 DRS_MIN_SCALE_EXPLICIT="0"
 if [ -n "${DUO_DXVK_DRS_MIN_SCALE:-}" ]; then DRS_MIN_SCALE_EXPLICIT="1"; fi
+LEDGER_DRS_MIN_SCALE=""
 DRS_MAX_SCALE_EXPLICIT="0"
 if [ -n "${DUO_DXVK_DRS_MAX_SCALE:-}" ]; then DRS_MAX_SCALE_EXPLICIT="1"; fi
+DRS_PREALLOC_EXPLICIT="0"
+if [ -n "${DUO_DXVK_DRS_PREALLOC:-}" ]; then DRS_PREALLOC_EXPLICIT="1"; fi
+LEDGER_DRS_PREALLOC=""
+DRS_MIN_WIDTH_EXPLICIT="0"
+if [ -n "${DUO_DXVK_DRS_MIN_WIDTH:-}" ]; then DRS_MIN_WIDTH_EXPLICIT="1"; fi
+LEDGER_DRS_MIN_WIDTH=""
+DRS_MIN_HEIGHT_EXPLICIT="0"
+if [ -n "${DUO_DXVK_DRS_MIN_HEIGHT:-}" ]; then DRS_MIN_HEIGHT_EXPLICIT="1"; fi
+LEDGER_DRS_MIN_HEIGHT=""
 DXVK_MAX_VRAM_EXPLICIT="0"
 DXVK_MAX_VRAM_OPT="${DUO_DXVK_MAX_VRAM_MB:-}"
 if [ -n "$DXVK_MAX_VRAM_OPT" ]; then DXVK_MAX_VRAM_EXPLICIT="1"; fi
@@ -109,6 +119,9 @@ LEDGER_DXVK_RT_SCALE=""
 DXVK_SHADOW_SCALE_EXPLICIT="0"
 if [ -n "${DUO_DXVK_SHADOW_SCALE:-}" ]; then DXVK_SHADOW_SCALE_EXPLICIT="1"; fi
 LEDGER_DXVK_SHADOW_SCALE=""
+DXVK_POST_HDR_SCALE_EXPLICIT="0"
+if [ -n "${DUO_DXVK_POST_HDR_SCALE:-}" ]; then DXVK_POST_HDR_SCALE_EXPLICIT="1"; fi
+LEDGER_DXVK_POST_HDR_SCALE=""
 PW_QUANTUM_EXPLICIT="0"
 if [ -n "${PIPEWIRE_LATENCY:-}" ] || [ -n "${DUOSTEAM_PW_QUANTUM:-}" ]; then PW_QUANTUM_EXPLICIT="1"; fi
 LEDGER_PW_QUANTUM=""
@@ -140,11 +153,14 @@ LEDGER_DXVK_RELAXED_BARRIERS=""
 LEDGER_FEX_HALFBARRIER=""
 TU_FP16_EXPLICIT="0"
 LEDGER_TU_FP16_FS=""
+TU_FP16_VS_EXPLICIT="0"
+LEDGER_TU_FP16_VS=""
 TU_AUTOTUNE_EXPLICIT="0"
 LEDGER_TU_AUTOTUNE=""
 RCAS_ENABLE="${DUO_VK_RCAS:-0}"
 RCAS_SET="0"
 if [ -n "${DUO_TU_FP16_FS:-}" ]; then TU_FP16_EXPLICIT="1"; fi
+if [ -n "${DUO_TU_FP16_VS:-}" ]; then TU_FP16_VS_EXPLICIT="1"; fi
 if [ -n "${TU_AUTOTUNE_ALGO:-}" ]; then TU_AUTOTUNE_EXPLICIT="1"; fi
 if [ -n "${DUO_VK_RCAS:-}" ]; then RCAS_SET="1"; fi
 UNITY_OPT_EXPLICIT="0"
@@ -366,6 +382,9 @@ prescan_custom_override() {
         DUO_TU_FP16_FS)
             TU_FP16_EXPLICIT="1"
             ;;
+        DUO_TU_FP16_VS)
+            TU_FP16_VS_EXPLICIT="1"
+            ;;
         TU_AUTOTUNE_ALGO)
             TU_AUTOTUNE_EXPLICIT="1"
             ;;
@@ -402,6 +421,9 @@ prescan_custom_override() {
         DUO_DXVK_SHADOW_SCALE)
             DXVK_SHADOW_SCALE_EXPLICIT="1"
             ;;
+        DUO_DXVK_POST_HDR_SCALE)
+            DXVK_POST_HDR_SCALE_EXPLICIT="1"
+            ;;
         DUO_DXVK_MAX_VRAM_MB)
             DXVK_MAX_VRAM_OPT="$v"
             DXVK_MAX_VRAM_EXPLICIT="1"
@@ -432,6 +454,15 @@ prescan_custom_override() {
             ;;
         DUO_DXVK_DRS_MAX_SCALE)
             DRS_MAX_SCALE_EXPLICIT="1"
+            ;;
+        DUO_DXVK_DRS_PREALLOC)
+            DRS_PREALLOC_EXPLICIT="1"
+            ;;
+        DUO_DXVK_DRS_MIN_WIDTH)
+            DRS_MIN_WIDTH_EXPLICIT="1"
+            ;;
+        DUO_DXVK_DRS_MIN_HEIGHT)
+            DRS_MIN_HEIGHT_EXPLICIT="1"
             ;;
         DUOSTEAM_PROFILE_LOAD)
             if [ "$v" = "1" ] && [ -z "$PROFILE_START_MS" ]; then
@@ -552,6 +583,11 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
                     LEDGER_TU_FP16_FS="${lline#FP16=}"
                 fi
                 ;;
+            FP16VS=*)
+                if [ "$TU_FP16_VS_EXPLICIT" = "0" ] && [ -n "${lline#FP16VS=}" ]; then
+                    LEDGER_TU_FP16_VS="${lline#FP16VS=}"
+                fi
+                ;;
             ATUNE=*)
                 if [ "$TU_AUTOTUNE_EXPLICIT" = "0" ] && [ -n "${lline#ATUNE=}" ]; then
                     LEDGER_TU_AUTOTUNE="${lline#ATUNE=}"
@@ -625,6 +661,31 @@ if [ "$APPID" != "0" ] && [[ "$APPID" =~ ^[0-9]+$ ]] && [ -f "$COMPAT_LEDGER" ];
             DSHSC=*)
                 if [ "$DXVK_SHADOW_SCALE_EXPLICIT" = "0" ] && [ -n "${lline#DSHSC=}" ]; then
                     LEDGER_DXVK_SHADOW_SCALE="${lline#DSHSC=}"
+                fi
+                ;;
+            DPHDR=*)
+                if [ "$DXVK_POST_HDR_SCALE_EXPLICIT" = "0" ] && [ -n "${lline#DPHDR=}" ]; then
+                    LEDGER_DXVK_POST_HDR_SCALE="${lline#DPHDR=}"
+                fi
+                ;;
+            DRSPRE=*)
+                if [ "$DRS_PREALLOC_EXPLICIT" = "0" ] && [ -n "${lline#DRSPRE=}" ]; then
+                    LEDGER_DRS_PREALLOC="${lline#DRSPRE=}"
+                fi
+                ;;
+            DRSMIN=*)
+                if [ "$DRS_MIN_SCALE_EXPLICIT" = "0" ] && [ -n "${lline#DRSMIN=}" ]; then
+                    LEDGER_DRS_MIN_SCALE="${lline#DRSMIN=}"
+                fi
+                ;;
+            DRSMW=*)
+                if [ "$DRS_MIN_WIDTH_EXPLICIT" = "0" ] && [ -n "${lline#DRSMW=}" ]; then
+                    LEDGER_DRS_MIN_WIDTH="${lline#DRSMW=}"
+                fi
+                ;;
+            DRSMH=*)
+                if [ "$DRS_MIN_HEIGHT_EXPLICIT" = "0" ] && [ -n "${lline#DRSMH=}" ]; then
+                    LEDGER_DRS_MIN_HEIGHT="${lline#DRSMH=}"
                 fi
                 ;;
             DVRAM=*)
@@ -748,8 +809,18 @@ try:
                 td = g["tuDebug"].strip()
                 if td:
                     print("TD=" + td)
-            if "tuFp16Fs" in g and isinstance(g["tuFp16Fs"], bool):
-                print("FP16=" + ("1" if g["tuFp16Fs"] else "0"))
+            if "tuFp16Fs" in g:
+                v = g["tuFp16Fs"]
+                if isinstance(v, bool):
+                    print("FP16=" + ("1" if v else "0"))
+                elif isinstance(v, int) and 0 <= v <= 3:
+                    print("FP16=" + str(v))
+            if "tuFp16Vs" in g:
+                v = g["tuFp16Vs"]
+                if isinstance(v, bool):
+                    print("FP16VS=" + ("1" if v else "0"))
+                elif isinstance(v, int) and 0 <= v <= 2:
+                    print("FP16VS=" + str(v))
             if "tuAutotune" in g and isinstance(g["tuAutotune"], str):
                 at = g["tuAutotune"].strip()
                 if at:
@@ -796,6 +867,20 @@ try:
                 shs = str(g["dxvkShadowScale"]).strip()
                 if shs:
                     print("DSHSC=" + shs)
+            if "dxvkPostHdrScale" in g and g["dxvkPostHdrScale"] is not None:
+                phs = str(g["dxvkPostHdrScale"]).strip()
+                if phs:
+                    print("DPHDR=" + phs)
+            if "dxvkDrsPrealloc" in g and isinstance(g["dxvkDrsPrealloc"], bool):
+                print("DRSPRE=" + ("1" if g["dxvkDrsPrealloc"] else "0"))
+            if "dxvkDrsMinScale" in g and g["dxvkDrsMinScale"] is not None:
+                dms = str(g["dxvkDrsMinScale"]).strip()
+                if dms:
+                    print("DRSMIN=" + dms)
+            if "dxvkDrsMinWidth" in g and isinstance(g["dxvkDrsMinWidth"], int) and g["dxvkDrsMinWidth"] >= 256:
+                print("DRSMW=" + str(g["dxvkDrsMinWidth"]))
+            if "dxvkDrsMinHeight" in g and isinstance(g["dxvkDrsMinHeight"], int) and g["dxvkDrsMinHeight"] >= 144:
+                print("DRSMH=" + str(g["dxvkDrsMinHeight"]))
             if "dxvkMaxVramMb" in g and isinstance(g["dxvkMaxVramMb"], int) and g["dxvkMaxVramMb"] >= 0:
                 print("DVRAM=" + str(g["dxvkMaxVramMb"]))
             if "drsMode" in g and isinstance(g["drsMode"], str):
@@ -1803,7 +1888,7 @@ for d in cands:
             continue
     if rmode != "native-electron" and has_incompatible_native_node(d):
         continue
-    target = asar_path if has_asar else app_dir
+    target = asar_path if has_asar else app_di
     print(json.dumps({"gameDir": d, "target": target}))
     break
 PY
@@ -2156,7 +2241,7 @@ for d in ([marker_dir] if marker_dir else []) + cands:
     if os.path.basename(d).lower() == "scummvm":
         add_dir(os.path.dirname(d))
 
-# Also check immediate subdirectories if root contains data/ or game/ folder
+# Also check immediate subdirectories if root contains data/ or game/ folde
 for base in list(data_dirs):
     try:
         for e in sorted(os.listdir(base)):
@@ -2170,7 +2255,7 @@ env = os.environ.copy()
 lib_dir = os.path.join(scumm_dir, "lib")
 if os.path.isdir(lib_dir):
     prev = env.get("LD_LIBRARY_PATH", "")
-    env["LD_LIBRARY_PATH"] = f"{lib_dir}:{prev}" if prev else lib_dir
+    env["LD_LIBRARY_PATH"] = f"{lib_dir}:{prev}" if prev else lib_di
 env["SDL_VIDEODRIVER"] = "dummy"
 env["SDL_AUDIODRIVER"] = "dummy"
 
@@ -3056,6 +3141,11 @@ else
         if [ "${RENV["DUO_TU_FP16_FS"]}" != "0" ]; then
             RENV["DUO_TU_FP16_MIN_WAVES"]="${DUO_TU_FP16_MIN_WAVES:-3}"
         fi
+        if [ "$TU_FP16_VS_EXPLICIT" = "1" ] && [ -n "${DUO_TU_FP16_VS:-}" ]; then
+            RENV["DUO_TU_FP16_VS"]="$DUO_TU_FP16_VS"
+        elif [ -n "$LEDGER_TU_FP16_VS" ]; then
+            RENV["DUO_TU_FP16_VS"]="$LEDGER_TU_FP16_VS"
+        fi
         # sam.f16 + lossless half-precision color output IO + Wave 8/9 ir3 post-RA scheduler,
         # IMAD opts, and sampler preload regfile guard are safe even when DUO_TU_FP16_FS=0.
         RENV["DUO_TU_FP16_SAM"]="${DUO_TU_FP16_SAM:-2}"
@@ -3166,7 +3256,7 @@ else
         printf '%s' "$out"
     }
     if [ -n "$LEDGER_DXVK_CONFIG" ]; then
-        # Deduplicate conflicting DXVK_CONFIG keys in pure bash (<1 ms, zero python3 fork) so ledger
+        # Deduplicate conflicting DXVK_CONFIG keys in pure bash (<1 ms, zero python3 fork) so ledge
         # overrides (e.g. d3d9.maxFrameLatency = 3, d3d9.maxFrameRate = 60) replace base defaults cleanly.
         RENV["DXVK_CONFIG"]="$(merge_dxvk_config "${RENV[DXVK_CONFIG]}" "$LEDGER_DXVK_CONFIG")"
     fi
@@ -3219,6 +3309,11 @@ else
             RENV["DUO_DXVK_SHADOW_SCALE"]="$DUO_DXVK_SHADOW_SCALE"
         elif [ -n "$LEDGER_DXVK_SHADOW_SCALE" ]; then
             RENV["DUO_DXVK_SHADOW_SCALE"]="$LEDGER_DXVK_SHADOW_SCALE"
+        fi
+        if [ "$DXVK_POST_HDR_SCALE_EXPLICIT" = "1" ] && [ -n "${DUO_DXVK_POST_HDR_SCALE:-}" ]; then
+            RENV["DUO_DXVK_POST_HDR_SCALE"]="$DUO_DXVK_POST_HDR_SCALE"
+        elif [ -n "$LEDGER_DXVK_POST_HDR_SCALE" ]; then
+            RENV["DUO_DXVK_POST_HDR_SCALE"]="$LEDGER_DXVK_POST_HDR_SCALE"
         fi
     fi
     RENV["FEX_SILENTLOG"]="${FEX_SILENTLOG:-1}"
@@ -3407,7 +3502,7 @@ else
 fi
 
 # FPS cap & MangoHud live telemetry/control (P6B + Stage 1A/1B + RealSteam 1% low jitter winners:
-# - Prefer MangoHud's implicit Vulkan layer (MANGOHUD=1) over DXVK_FRAME_RATE whenever a ledger
+# - Prefer MangoHud's implicit Vulkan layer (MANGOHUD=1) over DXVK_FRAME_RATE whenever a ledge
 #   fpsCap or --fps cap is active on DXVK: eliminates dxvk-frame's 28% Core-7 busy-spin and beat
 #   oscillations (-26% total game CPU, SD 3.32 -> 0.24-0.64 ms, even when --mangohud 0 via no_display!).
 # - Avoid no_display when --mangohud 1 (disables autostart_log); use alpha=0 invisible HUD + MANGOHUD_DLSYM=1.)
@@ -3441,8 +3536,29 @@ if { [ "$GPU_MODE" = "dxvk" ] || [ "$GPU_MODE" = "dxvk-sarek" ]; } && \
                 RENV["DUO_DXVK_DRS_TARGET_FPS"]="60"
             fi
         fi
-        RENV["DUO_DXVK_DRS_MIN_SCALE"]="${DUO_DXVK_DRS_MIN_SCALE:-0.50}"
+        if [ "$DRS_MIN_SCALE_EXPLICIT" = "1" ] && [ -n "${DUO_DXVK_DRS_MIN_SCALE:-}" ]; then
+            RENV["DUO_DXVK_DRS_MIN_SCALE"]="$DUO_DXVK_DRS_MIN_SCALE"
+        elif [ -n "$LEDGER_DRS_MIN_SCALE" ]; then
+            RENV["DUO_DXVK_DRS_MIN_SCALE"]="$LEDGER_DRS_MIN_SCALE"
+        else
+            RENV["DUO_DXVK_DRS_MIN_SCALE"]="0.50"
+        fi
         RENV["DUO_DXVK_DRS_MAX_SCALE"]="${DUO_DXVK_DRS_MAX_SCALE:-1.00}"
+        if [ "$DRS_PREALLOC_EXPLICIT" = "1" ] && [ -n "${DUO_DXVK_DRS_PREALLOC:-}" ]; then
+            RENV["DUO_DXVK_DRS_PREALLOC"]="$DUO_DXVK_DRS_PREALLOC"
+        elif [ -n "$LEDGER_DRS_PREALLOC" ]; then
+            RENV["DUO_DXVK_DRS_PREALLOC"]="$LEDGER_DRS_PREALLOC"
+        fi
+        if [ "$DRS_MIN_WIDTH_EXPLICIT" = "1" ] && [ -n "${DUO_DXVK_DRS_MIN_WIDTH:-}" ]; then
+            RENV["DUO_DXVK_DRS_MIN_WIDTH"]="$DUO_DXVK_DRS_MIN_WIDTH"
+        elif [ -n "$LEDGER_DRS_MIN_WIDTH" ]; then
+            RENV["DUO_DXVK_DRS_MIN_WIDTH"]="$LEDGER_DRS_MIN_WIDTH"
+        fi
+        if [ "$DRS_MIN_HEIGHT_EXPLICIT" = "1" ] && [ -n "${DUO_DXVK_DRS_MIN_HEIGHT:-}" ]; then
+            RENV["DUO_DXVK_DRS_MIN_HEIGHT"]="$DUO_DXVK_DRS_MIN_HEIGHT"
+        elif [ -n "$LEDGER_DRS_MIN_HEIGHT" ]; then
+            RENV["DUO_DXVK_DRS_MIN_HEIGHT"]="$LEDGER_DRS_MIN_HEIGHT"
+        fi
         if [ -n "${DUO_DXVK_DRS_HYSTERESIS:-}" ]; then
             RENV["DUO_DXVK_DRS_HYSTERESIS"]="$DUO_DXVK_DRS_HYSTERESIS"
         fi
@@ -3862,7 +3978,7 @@ else
     # - Job worker count: 3 when /dev/ntsync is active (+32% 1% low / -35% jitter vs 1),
     #   or 1 fallback without /dev/ntsync (prevents 7-worker wineserver pipe-IPC collapse).
     # - Force direct Gfx whenever FEX_TSOENABLED=0 (eliminates lock-free GfxDeviceWorker ring wedge).
-    # - Borderless resolution: native Wayland (-popupwindow + wp_viewporter scaled WxH) or
+    # - Borderless resolution: native Wayland (-popupwindow + wp_viewporter scaled WxH) o
     #   XWayland 1920x1080 fullscreen so KWin 1.6x scale never clips the swapchain.
     EXTRA_WINE_ARGS=()
     UNITY_SYNC_W=""
@@ -4226,7 +4342,7 @@ manage_steam_shim() {
         return 0
     fi
 
-    local exe_dir
+    local exe_di
     exe_dir="$(dirname "$EXE")"
 
     if [ "$STEAM_MODE" = "shim" ]; then
@@ -4488,7 +4604,7 @@ cleanup() {
     fi
 
     if [ "$RUNTIME_KIND" = "native-arm64-nwjs" ]; then
-        # Reap any detached chrome_crashpad_handler / Chromium helper referencing this game's data/stage dir
+        # Reap any detached chrome_crashpad_handler / Chromium helper referencing this game's data/stage di
         if [ -n "$NWJS_USER_DATA_DIR" ]; then
             pkill -TERM -f "$NWJS_USER_DATA_DIR" 2>/dev/null || true
         fi
@@ -4514,7 +4630,7 @@ cleanup() {
         if [ "$STEAM_MODE" = "real" ]; then
             # Global Stray-Process & Crash-Dialog Guard for real Steam mode:
             # Reap orphaned game child processes (e.g. launcher-spawned FF7_EN/Game.exe,
-            # UnityCrashHandler*, winedbg) referencing this game's directory WITHOUT ever
+            # UnityCrashHandler*, winedbg) referencing this game's directory WITHOUT eve
             # touching persistent Steam.exe / steamwebhelper / wineserver core processes!
             if command -v python3 >/dev/null 2>&1; then
                 python3 - "${ORIG_WORKDIR:-$WORKDIR}" "$WORKDIR" "$$" <<'PY' 2>/dev/null || true
@@ -4697,7 +4813,7 @@ w_hex, h_hex = f"{w:08x}", f"{h:08x}"
 fs_hex = "00000003" if wl == "1" else "00000001"
 is_fs_hex = "00000000" if wl == "1" else "00000001"
 if smode == "real":
-    # Live registry update via `wine reg add` without ever killing persistent Steam.exe wineserver
+    # Live registry update via `wine reg add` without ever killing persistent Steam.exe wineserve
     cur_sec = None
     updates = []
     patterns = [
