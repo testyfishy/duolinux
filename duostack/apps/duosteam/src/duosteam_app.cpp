@@ -3479,8 +3479,14 @@ QWidget *SteamDeckWindow::createTuningPane() {
                 if (!rec.ledgerFaceButtonLayout.isEmpty())
                     def.faceButtonLayout = parseGamepadFaceLayout(rec.ledgerFaceButtonLayout);
             }
-            if (g->appId == 1761390u && def.faceButtonLayout == GamepadFaceLayout::GlobalDefault)
-                def.faceButtonLayout = GamepadFaceLayout::XboxPositional;
+            if (g->appId == 1761390u) {
+                if (rec.source != QLatin1String("bundled") || rec.ledgerDrsMode.isEmpty())
+                    def.drsMode = DrsMode::Auto;
+                if (rec.source != QLatin1String("bundled") || rec.ledgerSteamMode.isEmpty())
+                    def.steamMode = SteamMode::RealSteam;
+                if (def.faceButtonLayout == GamepadFaceLayout::GlobalDefault)
+                    def.faceButtonLayout = GamepadFaceLayout::XboxPositional;
+            }
         }
         def.customButtonMap.clear();
         def.controllerProfileName.clear();

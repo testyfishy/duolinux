@@ -203,31 +203,54 @@ QString sanitizeFileId(const QString &id) {
     return out.isEmpty() ? QStringLiteral("item") : out;
 }
 
-void applyLedgerDefaultsToLaunchConfig(GameLaunchConfig &cfg, const HardwareTestRecord &rec) {
-    if (rec.source != QLatin1String("bundled"))
-        return;
-    if (!rec.ledgerBackend.isEmpty())
-        cfg.graphicsBackend = parseGraphicsBackend(rec.ledgerBackend);
-    if (!rec.ledgerCpu.isEmpty())
-        cfg.cpuBackend = parseCpuBackend(rec.ledgerCpu);
-    if (!rec.ledgerSteamMode.isEmpty())
-        cfg.steamMode = parseSteamMode(rec.ledgerSteamMode);
-    if (!rec.ledgerRes.isEmpty()) {
-        const QString lowRes = rec.ledgerRes.trimmed().toLower();
-        if (lowRes.contains(QLatin1String("540")) || lowRes.contains(QLatin1String("576")) ||
-            lowRes.contains(QLatin1String("675")) || lowRes.contains(QLatin1String("720"))) {
-            cfg.resolution = parseResolutionPreset(lowRes);
-        }
+const HardwareTestRecord *findBundledLedgerRecord(const QHash<QString, HardwareTestRecord> &bundledById,
+                                                  const QHash<quint32, HardwareTestRecord> &bundledByAppId,
+                                                  const QString &gameId,
+                                                  quint32 appId) {
+    if (!gameId.isEmpty()) {
+        if (auto it = bundledById.constFind(gameId); it != bundledById.constEnd())
+            return &it.value();
     }
-    if (rec.ledgerFpsCap >= 0)
-        cfg.fpsCap = parseFpsCap(rec.ledgerFpsCap);
-    if (!rec.ledgerDrsMode.isEmpty())
-        cfg.drsMode = parseDrsMode(rec.ledgerDrsMode);
-    if (!rec.ledgerFaceButtonLayout.isEmpty()) {
-        cfg.faceButtonLayout = parseGamepadFaceLayout(rec.ledgerFaceButtonLayout);
-    } else if (rec.appId == 1761390u && cfg.faceButtonLayout == GamepadFaceLayout::GlobalDefault) {
-        // Hatsune Miku: Project DIVA Mega Mix+ expects PlayStation positional face buttons (South=×, East=○, West=□, North=△)
-        cfg.faceButtonLayout = GamepadFaceLayout::XboxPositional;
+    if (appId > 0) {
+        if (auto it = bundledByAppId.constFind(appId); it != bundledByAppId.constEnd())
+            return &it.value();
+    }
+    return nullptr;
+}
+
+void applyLedgerDefaultsToLaunchConfig(GameLaunchConfig &cfg, const HardwareTestRecord &rec) {
+    if (rec.source == QLatin1String("bundled")) {
+        if (!rec.ledgerBackend.isEmpty())
+            cfg.graphicsBackend = parseGraphicsBackend(rec.ledgerBackend);
+        if (!rec.ledgerCpu.isEmpty())
+            cfg.cpuBackend = parseCpuBackend(rec.ledgerCpu);
+        if (!rec.ledgerSteamMode.isEmpty())
+            cfg.steamMode = parseSteamMode(rec.ledgerSteamMode);
+        if (!rec.ledgerRes.isEmpty()) {
+            const QString lowRes = rec.ledgerRes.trimmed().toLower();
+            if (lowRes.contains(QLatin1String("540")) || lowRes.contains(QLatin1String("576")) ||
+                lowRes.contains(QLatin1String("675")) || lowRes.contains(QLatin1String("720"))) {
+                cfg.resolution = parseResolutionPreset(lowRes);
+            }
+        }
+        if (rec.ledgerFpsCap >= 0)
+            cfg.fpsCap = parseFpsCap(rec.ledgerFpsCap);
+        if (!rec.ledgerDrsMode.isEmpty())
+            cfg.drsMode = parseDrsMode(rec.ledgerDrsMode);
+        if (!rec.ledgerFaceButtonLayout.isEmpty())
+            cfg.faceButtonLayout = parseGamepadFaceLayout(rec.ledgerFaceButtonLayout);
+    }
+    // Built-in Hatsune Miku: Project DIVA Mega Mix+ (1761390) defaults when bundled ledger JSON is absent
+    // or omits fields: Adaptive DRS Auto, Official Steam Client (Denuvo), and PlayStation positional face buttons.
+    if (rec.appId == 1761390u) {
+        if (rec.source != QLatin1String("bundled") || rec.ledgerDrsMode.isEmpty())
+            cfg.drsMode = DrsMode::Auto;
+        if (rec.source != QLatin1String("bundled") || rec.ledgerSteamMode.isEmpty())
+            cfg.steamMode = SteamMode::RealSteam;
+        if ((rec.source != QLatin1String("bundled") || rec.ledgerFaceButtonLayout.isEmpty()) &&
+            cfg.faceButtonLayout == GamepadFaceLayout::GlobalDefault) {
+            cfg.faceButtonLayout = GamepadFaceLayout::XboxPositional;
+        }
     }
 }
 
@@ -456,6 +479,112 @@ void migrateLedgerFaceButtonLayoutsOnce(const Sqlite3Api *api,
     }
     execSql(api, db, "COMMIT;");
     execSql(api, db, "PRAGMA user_version = 3;");
+}
+
+// One-time idempotent v4 migration: upgrades existing steam_games.launch_cfg_json rows whose
+// bundled hardware_compat_ledger.json specifies "drsMode": "auto" (including Hatsune Miku 1761390)
+// from "drsMode": "off" -> "auto" and "steamMode": "shim" -> "real" where ledger specifies
+// "steamMode": "real". Tracked via PRAGMA user_version=4 and steam_kv('meta/drs_ledger_v4_migrated')
+// so any subsequent manual user toggle is always preserved.
+void migrateLedgerDrsAndSteamModeOnce(const Sqlite3Api *api,
+                                      sqlite3 *db,
+                                      QHash<QString, SteamGameEntry> &games,
+                                      const QHash<QString, HardwareTestRecord> &bundledById,
+                                      const QHash<quint32, HardwareTestRecord> &bundledByAppId) {
+    if (!api || !db)
+        return;
+
+    int userVersion = 0;
+    {
+        sqlite3_stmt *raw = nullptr;
+        if (api->prepare_v2(db, "PRAGMA user_version;", -1, &raw, nullptr) == kSqliteOk) {
+            StmtGuard st(api, raw);
+            if (api->step(st.get()) == kSqliteRow)
+                userVersion = api->column_int(st.get(), 0);
+        }
+    }
+    if (userVersion >= 4)
+        return;
+
+    bool alreadyMarked = false;
+    {
+        sqlite3_stmt *raw = nullptr;
+        if (api->prepare_v2(db, "SELECT value FROM steam_kv WHERE key = 'meta/drs_ledger_v4_migrated' LIMIT 1;", -1, &raw, nullptr) == kSqliteOk) {
+            StmtGuard st(api, raw);
+            if (api->step(st.get()) == kSqliteRow && colText(api, st.get(), 0) == QLatin1String("1"))
+                alreadyMarked = true;
+        }
+    }
+    if (alreadyMarked) {
+        execSql(api, db, "PRAGMA user_version = 4;");
+        return;
+    }
+
+    const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+    if (!execSql(api, db, "BEGIN IMMEDIATE;"))
+        return;
+
+    QVector<QPair<QString, QString>> updates;
+    for (auto it = games.begin(); it != games.end(); ++it) {
+        SteamGameEntry &g = it.value();
+        const HardwareTestRecord *bundled = findBundledLedgerRecord(bundledById, bundledByAppId, g.id, g.appId);
+
+        bool wantAutoDrs = false;
+        if (bundled && !bundled->ledgerDrsMode.isEmpty())
+            wantAutoDrs = (parseDrsMode(bundled->ledgerDrsMode) == DrsMode::Auto);
+        else if (g.appId == 1761390u)
+            wantAutoDrs = true;
+
+        bool wantRealSteam = false;
+        if (bundled && !bundled->ledgerSteamMode.isEmpty())
+            wantRealSteam = (parseSteamMode(bundled->ledgerSteamMode) == SteamMode::RealSteam);
+        else if (g.appId == 1761390u)
+            wantRealSteam = true;
+
+        bool changed = false;
+        if (wantAutoDrs && g.launchCfg.drsMode == DrsMode::Off) {
+            g.launchCfg.drsMode = DrsMode::Auto;
+            changed = true;
+        }
+        if (wantRealSteam && g.launchCfg.steamMode == SteamMode::LowRamShim) {
+            g.launchCfg.steamMode = SteamMode::RealSteam;
+            changed = true;
+        }
+
+        if (changed) {
+            const QString cfgJson = QString::fromUtf8(QJsonDocument(g.launchCfg.toJson()).toJson(QJsonDocument::Compact));
+            updates.append({g.id, cfgJson});
+        }
+    }
+
+    if (!updates.isEmpty()) {
+        sqlite3_stmt *updRaw = nullptr;
+        if (api->prepare_v2(db, "UPDATE steam_games SET launch_cfg_json = ?1, updated_at = ?2 WHERE id = ?3;", -1, &updRaw, nullptr) == kSqliteOk) {
+            StmtGuard upd(api, updRaw);
+            for (const auto &u : updates) {
+                api->reset(upd.get());
+                api->clear_bindings(upd.get());
+                bindText(api, upd.get(), 1, u.second);
+                api->bind_int64(upd.get(), 2, nowSec);
+                bindText(api, upd.get(), 3, u.first);
+                api->step(upd.get());
+            }
+        }
+    }
+
+    {
+        sqlite3_stmt *markRaw = nullptr;
+        if (api->prepare_v2(db,
+                            "INSERT INTO steam_kv(key, value, updated_at) VALUES('meta/drs_ledger_v4_migrated', '1', ?1) "
+                            "ON CONFLICT(key) DO UPDATE SET value='1', updated_at=excluded.updated_at;",
+                            -1, &markRaw, nullptr) == kSqliteOk) {
+            StmtGuard mark(api, markRaw);
+            api->bind_int64(mark.get(), 1, nowSec);
+            api->step(mark.get());
+        }
+    }
+    execSql(api, db, "COMMIT;");
+    execSql(api, db, "PRAGMA user_version = 4;");
 }
 
 SteamGameEntry readGameRow(const Sqlite3Api *api, sqlite3_stmt *st) {
@@ -977,6 +1106,11 @@ bool SteamLibrary::openDatabase() {
                                            m_games,
                                            m_bundledCompatTests,
                                            m_bundledCompatByAppId);
+        migrateLedgerDrsAndSteamModeOnce(api,
+                                         static_cast<sqlite3 *>(m_sqlite),
+                                         m_games,
+                                         m_bundledCompatTests,
+                                         m_bundledCompatByAppId);
     }
     return true;
 }
@@ -1703,7 +1837,14 @@ int SteamLibrary::syncGamesDelta(const QVector<SteamGameEntry> &games) {
                     merged.heroArtPath = existing->heroArtPath;
             } else {
                 merged.launchCfg = m_cfg.globalDefaultLaunch;
-                applyLedgerDefaultsToLaunchConfig(merged.launchCfg, hardwareTestRecord(merged.id, merged.appId));
+                if (const HardwareTestRecord *bundled = findBundledLedgerRecord(m_bundledCompatTests, m_bundledCompatByAppId, merged.id, merged.appId)) {
+                    applyLedgerDefaultsToLaunchConfig(merged.launchCfg, *bundled);
+                } else {
+                    HardwareTestRecord fallbackRec;
+                    fallbackRec.gameId = merged.id;
+                    fallbackRec.appId = merged.appId;
+                    applyLedgerDefaultsToLaunchConfig(merged.launchCfg, fallbackRec);
+                }
             }
             if (merged.appId > 0) {
                 if (merged.boxArtUrl.isEmpty())
@@ -1874,8 +2015,16 @@ bool SteamLibrary::markGameInstalled(quint32 appId,
         else
             it->launchCfg.detectedArch = it->binaryProfile.arch;
     }
-    if (created)
-        applyLedgerDefaultsToLaunchConfig(it->launchCfg, hardwareTestRecord(it->id, it->appId));
+    if (created) {
+        if (const HardwareTestRecord *bundled = findBundledLedgerRecord(m_bundledCompatTests, m_bundledCompatByAppId, it->id, it->appId)) {
+            applyLedgerDefaultsToLaunchConfig(it->launchCfg, *bundled);
+        } else {
+            HardwareTestRecord fallbackRec;
+            fallbackRec.gameId = it->id;
+            fallbackRec.appId = it->appId;
+            applyLedgerDefaultsToLaunchConfig(it->launchCfg, fallbackRec);
+        }
+    }
 
     it->installSizeBytes = (sizeBytes > 0) ? sizeBytes : computeDirectorySizeBytes(cleanInstallDir);
     applyHardwareTestToEntry(*it);

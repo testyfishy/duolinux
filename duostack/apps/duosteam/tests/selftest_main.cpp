@@ -487,7 +487,7 @@ sleep 30
         }
         pumpEvents(200);
 
-        std::printf("PASS [1/13]: KWin dual-screen router attached (stage=%dx%d deck=%dx%d)\n",
+        std::printf("PASS [1/14]: KWin dual-screen router attached (stage=%dx%d deck=%dx%d)\n",
                     stage.width(), stage.height(), deck.width(), deck.height());
 
         // 3. Verify Logged-Out HARD QR-ONLY LOGIN GATE (DSI-1 + DP-1, ZERO password/2FA fields, tabs locked!)
@@ -707,7 +707,7 @@ sleep 30
             stage.grab().save(shotDir + QStringLiteral("/duosteam_stage_qr.png"));
             deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_qr.png"));
         }
-        std::printf("PASS [2/13]: Hard QR-only Login Gate verified (DSI-1 + DP-1 locked, 0 password inputs, live %dx%d QR matrix)\n",
+        std::printf("PASS [2/14]: Hard QR-only Login Gate verified (DSI-1 + DP-1 locked, 0 password inputs, live %dx%d QR matrix)\n",
                     deck.m_deckQrWidget->challenge().qrWidth, deck.m_deckQrWidget->challenge().qrWidth);
 
         // Wait for PollAuthSessionStatus (+ / = request_id validation + had_remote_interaction + approval) -> unlock shell -> library sync + artwork!
@@ -1015,7 +1015,7 @@ sleep 30
             }
         }
 
-        std::printf("PASS [3/13]: End-to-end QR Poll -> Auth -> 0600 session.vault reload + %d-game sync + HiDPI art (%dx%d cover, %dx%d hero) + honest compat verified\n",
+        std::printf("PASS [3/14]: End-to-end QR Poll -> Auth -> 0600 session.vault reload + %d-game sync + HiDPI art (%dx%d cover, %dx%d hero) + honest compat verified\n",
                     syncedCount,
                     stageCoverArtSize.width(), stageCoverArtSize.height(),
                     heroBackdropArtSize.width(), heroBackdropArtSize.height());
@@ -1140,7 +1140,7 @@ sleep 30
         }
         if (!shotDir.isEmpty())
             deck.grab().save(shotDir + QStringLiteral("/duosteam_deck_settings.png"));
-        std::printf("PASS [4/13]: DuoToggleCheckBox rendered pixel check verified (white ✓ ON, red ✕ OFF, 800x520 zero-clip)\n");
+        std::printf("PASS [4/14]: DuoToggleCheckBox rendered pixel check verified (white ✓ ON, red ✕ OFF, 800x520 zero-clip)\n");
 
         // 6. Verify Normalized SQLite WAL 2,000-game bulk/delta sync & < 5 ms search (isolated DB)!
         {
@@ -1199,7 +1199,7 @@ sleep 30
                 return fail(QStringLiteral("2000-game SQLite search failed (hits=%1, time=%2 ms, limit=10.0 ms)")
                                 .arg(found.size()).arg(searchMs, 0, 'f', 2));
             }
-            std::printf("PASS [5/13]: SQLite WAL 2,000-game bulk=%lldms delta(5%%)=%lldms search=%.2fms (<10ms, %d hits)\n",
+            std::printf("PASS [5/14]: SQLite WAL 2,000-game bulk=%lldms delta(5%%)=%lldms search=%.2fms (<10ms, %d hits)\n",
                         static_cast<long long>(bulkMs), static_cast<long long>(deltaMs),
                         searchMs, static_cast<int>(found.size()));
             std::fflush(stdout);
@@ -1944,7 +1944,7 @@ sleep 30
                 }
             }
 
-            std::printf("PASS [6/13]: PeInspector 100%% accurate (PE32/PE32+/.bind, ELF64, Godot 3, NW.js + RPGM MV/MZ, Ren'Py 8 + Py2 guard, Electron + .node guard, HashLink + .hdll guard, EasyRPG + RGSS guard, ScummVM + conservative guard, AGS + WinDLL guard, OpenMW + ESM guard, DevilutionX + MPQ guard, GZDoom + idTech6/7 guard, P3-A required-launcher + optional guard; avg=%.2fms)\n",
+            std::printf("PASS [6/14]: PeInspector 100%% accurate (PE32/PE32+/.bind, ELF64, Godot 3, NW.js + RPGM MV/MZ, Ren'Py 8 + Py2 guard, Electron + .node guard, HashLink + .hdll guard, EasyRPG + RGSS guard, ScummVM + conservative guard, AGS + WinDLL guard, OpenMW + ESM guard, DevilutionX + MPQ guard, GZDoom + idTech6/7 guard, P3-A required-launcher + optional guard; avg=%.2fms)\n",
                         peAvgMs);
         }
 
@@ -2004,7 +2004,7 @@ sleep 30
             QDir(SaveSnapshotter::snapshotsDirForGame(snapGameId)).removeRecursively();
             if (restored != payload)
                 return fail(QStringLiteral("Restored save content mismatch"));
-            std::printf("PASS [7/13]: SaveSnapshotter zstd-1 create (%lldms, %.1fx ratio, %lld->%lldB), SHA-256 dedup & atomic restore verified\n",
+            std::printf("PASS [7/14]: SaveSnapshotter zstd-1 create (%lldms, %.1fx ratio, %lld->%lldB), SHA-256 dedup & atomic restore verified\n",
                         static_cast<long long>(snapMs), snapRatio,
                         static_cast<long long>(m1.rawBytes), static_cast<long long>(m1.sizeBytes));
         }
@@ -2434,7 +2434,7 @@ sleep 30
         if (deck.isGameRunning())
             return fail(QStringLiteral("forceExitGame() did not terminate game process"));
 
-        std::printf("PASS [8/13]: Download queue, game launch, 64KB log ring, telemetry, non-blocking macros (%lldms/10), releaseAllKeys & forceExit verified\n",
+        std::printf("PASS [8/14]: Download queue, game launch, 64KB log ring, telemetry, non-blocking macros (%lldms/10), releaseAllKeys & forceExit verified\n",
                     static_cast<long long>(macroEnqueueMs));
 
         // 10. Verify Borderless Fullscreen default runner arguments & real /usr/local/bin/duosteam-run v2.0.0 --dry-run!
@@ -2719,9 +2719,9 @@ sleep 30
                     }
                 }
 
-                std::printf("PASS [9/13]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract (DXVK GPL=False, fps_limit_method=late, godot3, 3dmark-ipc, jvm-zgc, nwjs, openmw, devilutionx, gzdoom) verified\n");
+                std::printf("PASS [9/14]: Real /usr/local/bin/duosteam-run v2.0.0 --dry-run CLI contract (DXVK GPL=False, fps_limit_method=late, godot3, 3dmark-ipc, jvm-zgc, nwjs, openmw, devilutionx, gzdoom) verified\n");
             } else {
-                std::printf("PASS [9/13]: buildRunnerArguments (--window-mode borderless) verified; /usr/local/bin/duosteam-run not present on host\n");
+                std::printf("PASS [9/14]: buildRunnerArguments (--window-mode borderless) verified; /usr/local/bin/duosteam-run not present on host\n");
             }
         }
 
@@ -2734,7 +2734,7 @@ sleep 30
             !deck.isLockedBehindLoginGate() || !stage.isShowingLoginGate()) {
             return fail(QStringLiteral("Sign Out did not wipe session.vault and lock both DSI-1 & DP-1 back to QR Login Gate"));
         }
-        std::printf("PASS [10/13]: Sign Out wiped session.vault and immediately returned BOTH screens to Hard QR Login Gate\n");
+        std::printf("PASS [10/14]: Sign Out wiped session.vault and immediately returned BOTH screens to Hard QR Login Gate\n");
 
         // 12. Pass [11/11] Steam Cloud Bidirectional Sync Suite (Universal 4-Runtime Matrix,
         //     Pre-Launch PKZIP Download + SHA-1 + mtime + SQLite Baseline, Post-Exit Atomic Upload Batch,
@@ -3401,7 +3401,7 @@ sleep 30
                     return fail(QStringLiteral("Re-checking Auto-Sync Steam Cloud Saves did not persist to config"));
             }
 
-            std::printf("PASS [11/13]: Steam Cloud Bidirectional Sync Suite verified (4-runtime UFS + Root 0 + traversal reject, PKZIP download + SHA-1 + mtime, atomic upload/delete batch, conflict dialog + pre-download SaveSnapshotter restore, offline pending_upload recovery, dual-screen bounds)\n");
+            std::printf("PASS [11/14]: Steam Cloud Bidirectional Sync Suite verified (4-runtime UFS + Root 0 + traversal reject, PKZIP download + SHA-1 + mtime, atomic upload/delete batch, conflict dialog + pre-download SaveSnapshotter restore, offline pending_upload recovery, dual-screen bounds)\n");
         }
 
         // 12. Persistent Auth Lifecycle, CM Token Refresh, Non-Wipe Safety, Gate Status Race & Offline Play UX!
@@ -3808,7 +3808,7 @@ sleep 30
             }
             restoreEnvAndResetMock();
 
-            std::printf("PASS [12/13]: Persistent Auth & Offline Play Suite verified (fresh restart 0 API calls, expired CM refresh + 401 retry, offline/EResult 84/15 preserve vault, CM InvalidPassword wipes + shows gate status, Play Installed Offline 800x520 zero-clip)\n");
+            std::printf("PASS [12/14]: Persistent Auth & Offline Play Suite verified (fresh restart 0 API calls, expired CM refresh + 401 retry, offline/EResult 84/15 preserve vault, CM InvalidPassword wipes + shows gate status, Play Installed Offline 800x520 zero-clip)\n");
         }
 
         // 13. Pass [13/13] Ledger faceButtonLayout + Hatsune Miku (1761390) DB v3 Migration & Override Preservation!
@@ -3871,10 +3871,214 @@ sleep 30
                 }
             }
             qputenv("XDG_CONFIG_HOME", prevCfg);
-            std::printf("PASS [13/13]: Per-game Controls tab (800x520 zero-clip), 14-button YAML generation, steam_kv controller_profiles & Hatsune Miku (1761390) v3 positional migration verified\n");
+            std::printf("PASS [13/14]: Per-game Controls tab (800x520 zero-clip), 14-button YAML generation, steam_kv controller_profiles & Hatsune Miku (1761390) v3 positional migration verified\n");
         }
 
-        std::printf("DUOSTEAM_SELFTEST_PASS (13/13)\n");
+        // 14. Pass [14/14] Ledger drsMode/steamMode + DB v4 Migration + --drs 1/0 CLI & Config UI Checkbox!
+        {
+            const QByteArray prevCfg = qgetenv("XDG_CONFIG_HOME");
+            const QString drsCfg = tempRoot.filePath(QStringLiteral("drs_v4_xdg_config"));
+            QDir().mkpath(drsCfg + QStringLiteral("/duostack/duosteam"));
+            qputenv("XDG_CONFIG_HOME", drsCfg.toUtf8());
+
+            // 14a. Verify HardwareTestRecord::fromJson parses drsMode & steamMode cleanly (string + bool)
+            {
+                const QJsonDocument d1 = QJsonDocument::fromJson(
+                    R"({"appId":1761390,"title":"Hatsune Miku: Project DIVA Mega Mix+","status":"verified","drsMode":"auto","steamMode":"real","faceButtonLayout":"xbox"})");
+                const HardwareTestRecord r1 = HardwareTestRecord::fromJson(d1.object());
+                if (r1.ledgerDrsMode != QLatin1String("auto") ||
+                    r1.ledgerSteamMode != QLatin1String("real") ||
+                    parseDrsMode(r1.ledgerDrsMode) != DrsMode::Auto ||
+                    parseSteamMode(r1.ledgerSteamMode) != SteamMode::RealSteam) {
+                    qputenv("XDG_CONFIG_HOME", prevCfg);
+                    return fail(QStringLiteral("HardwareTestRecord::fromJson failed to parse drsMode/steamMode"));
+                }
+                const QJsonDocument d2 = QJsonDocument::fromJson(
+                    R"({"appId":999888,"title":"Synthetic DRS Title","status":"playable","drsMode":true,"steamMode":"real"})");
+                const HardwareTestRecord r2 = HardwareTestRecord::fromJson(d2.object());
+                if (parseDrsMode(r2.ledgerDrsMode) != DrsMode::Auto) {
+                    qputenv("XDG_CONFIG_HOME", prevCfg);
+                    return fail(QStringLiteral("HardwareTestRecord::fromJson failed to parse boolean drsMode=true"));
+                }
+            }
+
+            // 14b. Write a synthetic user hardware_compat_ledger.json covering both a future drsMode="auto" title and a control drsMode="off" title
+            {
+                QFile lf(drsCfg + QStringLiteral("/duostack/duosteam/hardware_compat_ledger.json"));
+                if (!lf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    qputenv("XDG_CONFIG_HOME", prevCfg);
+                    return fail(QStringLiteral("Failed to write synthetic hardware_compat_ledger.json for v4 test"));
+                }
+                lf.write(R"({
+  "schemaVersion": 1,
+  "games": [
+    {"appId": 999888, "title": "Synthetic DRS Auto Game", "status": "playable", "drsMode": "auto", "steamMode": "real"},
+    {"appId": 999889, "title": "Synthetic DRS Off Game", "status": "verified", "drsMode": "off", "steamMode": "shim"}
+  ]
+})");
+                lf.close();
+            }
+
+            // 14c. Verify fresh syncGamesDelta applies drsMode=Auto + steamMode=RealSteam to new Miku (1761390 fallback) & ledger game (999888)
+            {
+                SteamLibrary freshLib;
+                SteamGameEntry newMiku;
+                newMiku.id = QStringLiteral("steam_1761390");
+                newMiku.appId = 1761390u;
+                newMiku.title = QStringLiteral("Hatsune Miku: Project DIVA Mega Mix+");
+                newMiku.installed = true;
+
+                SteamGameEntry newDrsGame;
+                newDrsGame.id = QStringLiteral("steam_999888");
+                newDrsGame.appId = 999888u;
+                newDrsGame.title = QStringLiteral("Synthetic DRS Auto Game");
+                newDrsGame.installed = true;
+
+                SteamGameEntry newOffGame;
+                newOffGame.id = QStringLiteral("steam_999889");
+                newOffGame.appId = 999889u;
+                newOffGame.title = QStringLiteral("Synthetic DRS Off Game");
+                newOffGame.installed = true;
+
+                freshLib.syncGamesDelta({newMiku, newDrsGame, newOffGame});
+                const SteamGameEntry *fm = freshLib.findByAppId(1761390u);
+                const SteamGameEntry *fd = freshLib.findByAppId(999888u);
+                const SteamGameEntry *fo = freshLib.findByAppId(999889u);
+                if (!fm || fm->launchCfg.drsMode != DrsMode::Auto || fm->launchCfg.steamMode != SteamMode::RealSteam) {
+                    qputenv("XDG_CONFIG_HOME", prevCfg);
+                    return fail(QStringLiteral("Fresh syncGamesDelta did not apply drsMode=auto & steamMode=real to Hatsune Miku (1761390)"));
+                }
+                if (!fd || fd->launchCfg.drsMode != DrsMode::Auto || fd->launchCfg.steamMode != SteamMode::RealSteam) {
+                    qputenv("XDG_CONFIG_HOME", prevCfg);
+                    return fail(QStringLiteral("Fresh syncGamesDelta did not apply ledger drsMode=auto & steamMode=real to app 999888"));
+                }
+                if (!fo || fo->launchCfg.drsMode != DrsMode::Off || fo->launchCfg.steamMode != SteamMode::LowRamShim) {
+                    qputenv("XDG_CONFIG_HOME", prevCfg);
+                    return fail(QStringLiteral("Fresh syncGamesDelta wrongly mutated drsMode=off control game 999889"));
+                }
+
+                // Now explicitly simulate a pre-v4 DB row where Miku & 999888 still had drsMode="off" + steamMode="shim" + fpsCap=40!
+                GameLaunchConfig staleMiku = fm->launchCfg;
+                staleMiku.drsMode = DrsMode::Off;
+                staleMiku.steamMode = SteamMode::LowRamShim;
+                staleMiku.fpsCap = FpsCap::Fps40;
+                freshLib.updateLaunchConfig(fm->id, staleMiku);
+
+                GameLaunchConfig staleDrs = fd->launchCfg;
+                staleDrs.drsMode = DrsMode::Off;
+                staleDrs.steamMode = SteamMode::LowRamShim;
+                freshLib.updateLaunchConfig(fd->id, staleDrs);
+            }
+
+            // 14d. Reset PRAGMA user_version=3 and delete v4 marker -> reopen -> verify v4 migration upgrades Miku & 999888, preserves fpsCap=40 & control 999889!
+            {
+                const QString dbFile = drsCfg + QStringLiteral("/duostack/duosteam/duosteam.db");
+                QProcess py;
+                py.start(QStringLiteral("python3"), {
+                    QStringLiteral("-c"),
+                    QStringLiteral("import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('PRAGMA user_version=3'); c.execute(\"DELETE FROM steam_kv WHERE key='meta/drs_ledger_v4_migrated'\"); c.commit(); c.close()"),
+                    dbFile,
+                });
+                if (!py.waitForFinished(3000) || py.exitCode() != 0) {
+                    qputenv("XDG_CONFIG_HOME", prevCfg);
+                    return fail(QStringLiteral("Failed to reset DB to user_version=3 for DB v4 migration test"));
+                }
+
+                SteamLibrary migratedLib;
+                const SteamGameEntry *m = migratedLib.findByAppId(1761390u);
+                const SteamGameEntry *d = migratedLib.findByAppId(999888u);
+                const SteamGameEntry *o = migratedLib.findByAppId(999889u);
+                if (!m || m->launchCfg.drsMode != DrsMode::Auto || m->launchCfg.steamMode != SteamMode::RealSteam ||
+                    m->launchCfg.fpsCap != FpsCap::Fps40) {
+                    qputenv("XDG_CONFIG_HOME", prevCfg);
+                    return fail(QStringLiteral("DB v4 migration did not upgrade Hatsune Miku (1761390) to drsMode=auto & steamMode=real while preserving fpsCap=40"));
+                }
+                if (!d || d->launchCfg.drsMode != DrsMode::Auto || d->launchCfg.steamMode != SteamMode::RealSteam) {
+                    qputenv("XDG_CONFIG_HOME", prevCfg);
+                    return fail(QStringLiteral("DB v4 migration did not upgrade ledger drsMode=auto game 999888"));
+                }
+                if (!o || o->launchCfg.drsMode != DrsMode::Off || o->launchCfg.steamMode != SteamMode::LowRamShim) {
+                    qputenv("XDG_CONFIG_HOME", prevCfg);
+                    return fail(QStringLiteral("DB v4 migration wrongly altered control game 999889"));
+                }
+
+                // Verify PRAGMA user_version == 4 and steam_kv('meta/drs_ledger_v4_migrated') == '1'
+                QProcess pyCheck;
+                pyCheck.start(QStringLiteral("python3"), {
+                    QStringLiteral("-c"),
+                    QStringLiteral("import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); uv=c.execute('PRAGMA user_version').fetchone()[0]; mk=c.execute(\"SELECT value FROM steam_kv WHERE key='meta/drs_ledger_v4_migrated'\").fetchone(); c.close(); sys.exit(0 if uv==4 and mk and mk[0]=='1' else 1)"),
+                    dbFile,
+                });
+                if (!pyCheck.waitForFinished(3000) || pyCheck.exitCode() != 0) {
+                    qputenv("XDG_CONFIG_HOME", prevCfg);
+                    return fail(QStringLiteral("DB v4 migration did not persist PRAGMA user_version=4 and meta/drs_ledger_v4_migrated='1'"));
+                }
+
+                // Verify buildRunnerArguments passes --drs 1 when DrsMode::Auto and --drs 0 when DrsMode::Off!
+                const QStringList autoArgs = SteamDeckWindow::buildRunnerArguments(*m, migratedLib.config(), QStringLiteral("/tmp/t.json"), migratedLib.account());
+                const int drsIdxAuto = autoArgs.indexOf(QStringLiteral("--drs"));
+                if (drsIdxAuto < 0 || drsIdxAuto + 1 >= autoArgs.size() || autoArgs.at(drsIdxAuto + 1) != QLatin1String("1")) {
+                    qputenv("XDG_CONFIG_HOME", prevCfg);
+                    return fail(QStringLiteral("buildRunnerArguments did not emit '--drs 1' for DrsMode::Auto"));
+                }
+                const int smIdxAuto = autoArgs.indexOf(QStringLiteral("--steam-mode"));
+                if (smIdxAuto < 0 || smIdxAuto + 1 >= autoArgs.size() || autoArgs.at(smIdxAuto + 1) != QLatin1String("real")) {
+                    qputenv("XDG_CONFIG_HOME", prevCfg);
+                    return fail(QStringLiteral("buildRunnerArguments did not emit '--steam-mode real' for SteamMode::RealSteam"));
+                }
+
+                // Verify manual toggle back to DrsMode::Off is NEVER clobbered on subsequent reopen!
+                GameLaunchConfig userOff = m->launchCfg;
+                userOff.drsMode = DrsMode::Off;
+                migratedLib.updateLaunchConfig(m->id, userOff);
+
+                SteamLibrary reopenLib;
+                const SteamGameEntry *m2 = reopenLib.findByAppId(1761390u);
+                if (!m2 || m2->launchCfg.drsMode != DrsMode::Off) {
+                    qputenv("XDG_CONFIG_HOME", prevCfg);
+                    return fail(QStringLiteral("DB v4 migration clobbered manual user drsMode=off override on reopen"));
+                }
+                const QStringList offArgs = SteamDeckWindow::buildRunnerArguments(*m2, reopenLib.config(), QStringLiteral("/tmp/t.json"), reopenLib.account());
+                const int drsIdxOff = offArgs.indexOf(QStringLiteral("--drs"));
+                if (drsIdxOff < 0 || drsIdxOff + 1 >= offArgs.size() || offArgs.at(drsIdxOff + 1) != QLatin1String("0")) {
+                    qputenv("XDG_CONFIG_HOME", prevCfg);
+                    return fail(QStringLiteral("buildRunnerArguments did not emit '--drs 0' for DrsMode::Off"));
+                }
+            }
+
+            qputenv("XDG_CONFIG_HOME", prevCfg);
+
+            // 14e. Verify Config tab m_drsCheck reflects DrsMode::Auto cleanly on the live Deck UI
+            {
+                const QString curId = deck.m_selectedGameId;
+                const SteamGameEntry *cur = curId.isEmpty() ? nullptr : lib.findById(curId);
+                if (!cur)
+                    return fail(QStringLiteral("No active selected game available for Config tab m_drsCheck check"));
+                const GameLaunchConfig origCfg = cur->launchCfg;
+                GameLaunchConfig autoCfg = origCfg;
+                autoCfg.drsMode = DrsMode::Auto;
+                lib.updateLaunchConfig(curId, autoCfg);
+                deck.setActiveTab(SteamDeckWindow::TabTuning);
+                pumpEvents(80);
+                if (!deck.m_drsCheck || !deck.m_drsCheck->isChecked()) {
+                    lib.updateLaunchConfig(curId, origCfg);
+                    return fail(QStringLiteral("Config tab m_drsCheck did not reflect DrsMode::Auto"));
+                }
+                deck.m_drsCheck->setChecked(false);
+                deck.m_saveTuningBtn->click();
+                pumpEvents(60);
+                const SteamGameEntry *afterUncheck = lib.findById(curId);
+                if (!afterUncheck || afterUncheck->launchCfg.drsMode != DrsMode::Off) {
+                    lib.updateLaunchConfig(curId, origCfg);
+                    return fail(QStringLiteral("Unchecking Config tab m_drsCheck did not persist DrsMode::Off"));
+                }
+                lib.updateLaunchConfig(curId, origCfg);
+            }
+
+            std::printf("PASS [14/14]: Ledger drsMode/steamMode defaults, DB v4 migration (user_version=4, manual override preserved), --drs 1/0 CLI & Config m_drsCheck UI verified\n");
+        }
+
+        std::printf("DUOSTEAM_SELFTEST_PASS (14/14)\n");
         return 0;
     }
 

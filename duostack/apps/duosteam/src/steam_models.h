@@ -995,7 +995,15 @@ struct HardwareTestRecord {
         r.ledgerSteamMode = o.value(QStringLiteral("steamMode")).toString().trimmed();
         if (o.contains(QStringLiteral("fpsCap")) && o.value(QStringLiteral("fpsCap")).isDouble())
             r.ledgerFpsCap = o.value(QStringLiteral("fpsCap")).toInt(-1);
-        r.ledgerDrsMode = o.value(QStringLiteral("drsMode")).toString().trimmed();
+        if (o.contains(QStringLiteral("drsMode"))) {
+            const QJsonValue dm = o.value(QStringLiteral("drsMode"));
+            if (dm.isString())
+                r.ledgerDrsMode = dm.toString().trimmed();
+            else if (dm.isBool())
+                r.ledgerDrsMode = dm.toBool() ? QStringLiteral("auto") : QStringLiteral("off");
+            else if (dm.isDouble())
+                r.ledgerDrsMode = (dm.toInt(0) != 0) ? QStringLiteral("auto") : QStringLiteral("off");
+        }
         r.ledgerFaceButtonLayout = o.value(QStringLiteral("faceButtonLayout")).toString().trimmed();
         if (o.contains(QStringLiteral("renderScale"))) {
             const QJsonValue rs = o.value(QStringLiteral("renderScale"));
