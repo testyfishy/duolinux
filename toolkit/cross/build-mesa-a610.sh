@@ -172,7 +172,7 @@ if [ -f "$LRZ_PATCH" ] && ! grep -A 20 'GPUId(610)' src/freedreno/common/freedre
     patch -p1 < "$LRZ_PATCH"
 fi
 FP16_FS_PATCH="$REPO/patches/mesa/0007-spirv-turnip-a610-duo-fp16-fs-guarded-$VER.patch"
-if [ -f "$FP16_FS_PATCH" ] && ! grep -q 'duo_tu_fp16_fs_enabled' src/compiler/spirv/vtn_alu.c; then
+if [ -f "$FP16_FS_PATCH" ] && ! grep -qE 'duo_tu_fp16_fs_enabled|vtn_duo_fp16_fs_mode' src/compiler/spirv/vtn_alu.c; then
     echo "Applying $FP16_FS_PATCH..."
     patch -p1 < "$FP16_FS_PATCH"
 fi
@@ -187,7 +187,7 @@ if [ -f "$UPSTREAM_ROLLUP_PATCH" ] && ! grep -q 'DUO_TU_MAX_SAMPLER_PRELOAD' src
     patch -p1 < "$UPSTREAM_ROLLUP_PATCH"
 fi
 WAVE4_PATCH="$REPO/patches/mesa/0010-turnip-a610-wave4-silicon-frontier-$VER.patch"
-if [ -f "$WAVE4_PATCH" ] && ! grep -q 'DUO_TU_FP16_MIN_WAVES' src/freedreno/ir3/ir3_shader.c; then
+if [ -f "$WAVE4_PATCH" ] && ! grep -q 'DUO_TU_FP16_MIN_WAVES' src/freedreno/ir3/ir3.c; then
     echo "Applying $WAVE4_PATCH..."
     patch -p1 < "$WAVE4_PATCH"
 fi
@@ -200,6 +200,21 @@ WAVE8_PATCH="$REPO/patches/mesa/0012-turnip-a610-wave8-hw-unlock-and-autotune.pa
 if [ -f "$WAVE8_PATCH" ] && ! grep -q 'DUO_TU_AUTOTUNE_FAST_LOCK' src/freedreno/vulkan/tu_autotune.cc; then
     echo "Applying $WAVE8_PATCH..."
     patch -p1 < "$WAVE8_PATCH"
+fi
+WSI_5BUF_PATCH="$REPO/patches/mesa/0013-wsi-wayland-direct-scanout-5buf-and-present-mode-override-$VER.patch"
+if [ -f "$WSI_5BUF_PATCH" ] && ! grep -q 'max_alloc_images' src/vulkan/wsi/wsi_common_wayland.c; then
+    echo "Applying $WSI_5BUF_PATCH..."
+    patch -p1 < "$WSI_5BUF_PATCH"
+fi
+EGL_PREROTATE_PATCH="$REPO/patches/mesa/0014-egl-wayland-a6xx-2d-prerotate-direct-scanout-$VER.patch"
+if [ -f "$EGL_PREROTATE_PATCH" ] && ! grep -q '__BLIT_FLAG_DUO_ROTATE_90' include/GL/internal/dri_interface.h; then
+    echo "Applying $EGL_PREROTATE_PATCH..."
+    patch -p1 < "$EGL_PREROTATE_PATCH"
+fi
+NIR_FP16_FS_PATCH="$REPO/patches/mesa/0015-turnip-a610-nir-guarded-fp16-fs-$VER.patch"
+if [ -f "$NIR_FP16_FS_PATCH" ] && ! grep -q 'ir3_nir_duo_opt_fp16_fs' src/freedreno/ir3/ir3_nir.c; then
+    echo "Applying $NIR_FP16_FS_PATCH..."
+    patch -p1 < "$NIR_FP16_FS_PATCH"
 fi
 
 # Mesa 26.3+ requires newer build-time wayland-protocols XML definitions than

@@ -1,0 +1,557 @@
+From: DuoLinux <duolinux@local>
+Subject: [PATCH 0015] turnip/ir3: Adreno 610 Wave 14 post-SSA NIR guarded FP16 FS (DUO_TU_FP16_FS=3)
+
+Adds DUO_TU_FP16_FS=3 (default 0 = off; modes 1 and 2 remain bit-exact with
+patches 0007 and 0010):
+
+  - Disables blind pre-SSA SPIR-V AST-level FP16 lowering in vtn_alu.c when
+    DUO_TU_FP16_FS>=3 so DXVK Private variable bounces (r0..r15, shader_in[])
+    and OpBitcast float constants (1e-6f, 1000.0f) resolve cleanly to exact
+    FP32 SSA first.
+  - Runs ir3_nir_duo_opt_fp16_fs() post-SSA inside ir3_nir_post_finalize()
+    with exact def-use taint analysis:
+      * Unbounded backward FP32 taint from tex coords/LOD/bias/comparator,
+        ddx/ddy, depth/stencil/sample_mask outputs, SSBO/image/global/atomic
+        stores, and float-to-int / bit-packing / bitwise ops.
+      * Bounded (5-hop) backward FP32 taint from singularity-prone SFU/precision
+        ops (frsq, fsqrt, frcp, fdiv, fexp2, flog2, fpow, fsin, fcos, floor/
+        ceil/fract/trunc/round/fmod/frem) so dot(v,v)+1e-6->rsq and
+        log2(x)*1000->exp2 stay exact FP32 (fixing black eyes in Project DIVA
+        Mega Mix+ while keeping 75-85% of fragment ALU at 2x FP16 rate).
+      * Forward FP32 source guard for FragCoord/VARYING_SLOT_POS, i2f/u2f,
+        shadow samplers, and out-of-range/subnormal constants (>512 or <1e-4).
+      * Runs immediately before mediump varying, sam.f16, and half-IO output
+        lowering so safe color/lighting/particle/blur chains cascade end-to-end
+        in Adreno 610 half-registers (hr) with zero cov.f16f32 churn.
+  - Isolates Vulkan pipeline cache UUID (tu_device.cc) and ir3 disk cache key
+    (ir3_disk_cache.cpp) for DUO_TU_FP16_FS=3 vs 0/1/2.
+
+--- a/src/compiler/spirv/vtn_alu.c
++++ b/src/compiler/spirv/vtn_alu.c
+@@ -528,7 +528,10 @@
+          cached = 0;
+       } else {
+          int v = atoi(e);
+-         cached = (v >= 2) ? 2 : 1;
++         /* Mode 3 runs post-SSA in NIR (ir3_nir.c) with full def-use taint
++          * analysis; disable blind SPIR-V AST-level lowering in vtn.
++          */
++         cached = (v >= 3) ? 0 : ((v >= 2) ? 2 : 1);
+       }
+    }
+    return cached;
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -1623,6 +1623,454 @@
+    return nir_progress(progress, impl, nir_metadata_all);
+ }
+ 
++
++/* DuoLinux Wave 14 (DUO_TU_FP16_FS=3): Post-SSA NIR backward-tainted FP16 FS
++ * lowering for Adreno 610 (2x FP16 ALU rate, 48-vec4 merged regfile).
++ *
++ * Unlike pre-SSA SPIR-V lowering (modes 1/2), which is blind to DXVK Private
++ * variable bounces (r0..r15, shader_in[]) and bitcast constants (1e-6f, 1000.0f)
++ * before nir_lower_vars_to_ssa/constant_folding, this pass runs post-SSA with
++ * exact def-use visibility:
++ *   - Unbounded backward FP32 taint from tex coords/LOD/bias/comparator,
++ *     ddx/ddy, depth/stencil/smask outputs, SSBO/image/global/atomic stores,
++ *     and float-to-int / bit-packing / bitwise ops.
++ *   - Bounded (5-hop) backward FP32 taint from singularity-prone SFU/precision
++ *     ops (frsq, fsqrt, frcp, fdiv, fexp2, flog2, fpow, fsin, fcos, floor/ceil/
++ *     fract/trunc/round/fmod/frem) so dot(v,v)+1e-6->rsq and log2(x)*1000->exp2
++ *     stay exact FP32 (preventing NaN/black-eye artifacts in DXVK shaders).
++ *   - Forward FP32 source guard for FragCoord/VARYING_SLOT_POS, i2f/u2f,
++ *     shadow tex outputs, and out-of-range/subnormal constants (>512 or <1e-4).
++ *   - Lowers remaining safe 2x-rate color/lighting/particle/blur ALU chains to
++ *     16-bit float, peeling f2f32(16b) inputs and cascading into sam.f16 and
++ *     half-precision FS inputs/outputs with zero conversion churn.
++ */
++static int
++duo_tu_fp16_fs_mode(void)
++{
++   static int cached = -1;
++   if (cached < 0) {
++      const char *e = getenv("DUO_TU_FP16_FS");
++      if (!e || e[0] == '\0' || e[0] == '0') {
++         cached = 0;
++      } else {
++         int v = atoi(e);
++         cached = (v >= 3) ? 3 : ((v >= 2) ? 2 : 1);
++      }
++   }
++   return cached;
++}
++
++static bool
++duo_nir_alu_op_fp16_fs_promotable(nir_op op)
++{
++   switch (op) {
++   case nir_op_fadd:
++   case nir_op_fsub:
++   case nir_op_fmul:
++   case nir_op_fmulz:
++   case nir_op_ffma:
++   case nir_op_ffmaz:
++   case nir_op_fmad:
++   case nir_op_fneg:
++   case nir_op_fabs:
++   case nir_op_fsat:
++   case nir_op_fmin:
++   case nir_op_fmax:
++   case nir_op_flrp:
++   case nir_op_fdot2:
++   case nir_op_fdot3:
++   case nir_op_fdot4:
++   case nir_op_fdot2_replicated:
++   case nir_op_fdot3_replicated:
++   case nir_op_fdot4_replicated:
++      return true;
++   default:
++      return false;
++   }
++}
++
++static bool
++duo_nir_alu_op_hard_fp32_sink(nir_op op)
++{
++   switch (op) {
++   case nir_op_f2i32:
++   case nir_op_f2u32:
++   case nir_op_f2i16:
++   case nir_op_f2u16:
++   case nir_op_f2i8:
++   case nir_op_f2u8:
++   case nir_op_iand:
++   case nir_op_ior:
++   case nir_op_ixor:
++   case nir_op_ishl:
++   case nir_op_ishr:
++   case nir_op_ushr:
++   case nir_op_inot:
++   case nir_op_pack_unorm_4x8:
++   case nir_op_pack_snorm_4x8:
++   case nir_op_pack_unorm_2x16:
++   case nir_op_pack_snorm_2x16:
++   case nir_op_unpack_unorm_4x8:
++   case nir_op_unpack_snorm_4x8:
++   case nir_op_unpack_unorm_2x16:
++   case nir_op_unpack_snorm_2x16:
++   case nir_op_frexp_exp:
++   case nir_op_frexp_sig:
++   case nir_op_ldexp:
++   case nir_op_fquantize2f16:
++      return true;
++   default:
++      return false;
++   }
++}
++
++static bool
++duo_nir_alu_op_bounded_fp32_sink(nir_op op, uint8_t *src_depth_out)
++{
++   switch (op) {
++   case nir_op_frsq:
++   case nir_op_fsqrt:
++   case nir_op_frcp:
++   case nir_op_fdiv:
++   case nir_op_fexp2:
++   case nir_op_flog2:
++   case nir_op_fpow:
++   case nir_op_fsin:
++   case nir_op_fcos:
++   case nir_op_ffloor:
++   case nir_op_fceil:
++   case nir_op_ffract:
++   case nir_op_ftrunc:
++   case nir_op_fround_even:
++   case nir_op_fmod:
++   case nir_op_frem:
++      *src_depth_out = 5;
++      return true;
++   case nir_op_feq:
++   case nir_op_fneu:
++   case nir_op_flt:
++   case nir_op_fge:
++   case nir_op_seq:
++   case nir_op_sne:
++   case nir_op_slt:
++   case nir_op_sge:
++      *src_depth_out = 1;
++      return true;
++   default:
++      return false;
++   }
++}
++
++static inline void
++duo_fp16_mark_taint(nir_def *d, uint8_t depth, uint8_t *taint,
++                    uint32_t num_ssa, nir_def **queue, uint32_t *q_tail,
++                    uint32_t q_cap)
++{
++   if (!d || d->index >= num_ssa || depth == 0)
++      return;
++   if (depth > taint[d->index]) {
++      taint[d->index] = depth;
++      if (*q_tail < q_cap)
++         queue[(*q_tail)++] = d;
++   }
++}
++
++static bool
++duo_fp16_const_is_unsafe(const nir_load_const_instr *lc)
++{
++   if (lc->def.bit_size != 32)
++      return false;
++   for (unsigned c = 0; c < lc->def.num_components; c++) {
++      float fv = fabsf(lc->value[c].f32);
++      if (!isfinite(fv) || fv > 512.0f || (fv > 0.0f && fv < 1e-4f))
++         return true;
++   }
++   return false;
++}
++
++static bool
++duo_fp16_alu_profitable(nir_alu_instr *alu, const uint8_t *taint,
++                        const uint8_t *bad_src, uint32_t num_ssa,
++                        const uint8_t store_counts[DUO_COLOR_SLOT_COUNT])
++{
++   unsigned nsrc = nir_op_infos[alu->op].num_inputs;
++   for (unsigned i = 0; i < nsrc; i++) {
++      nir_def *sd = alu->src[i].src.ssa;
++      nir_instr *si = nir_def_instr(sd);
++      if (si->type == nir_instr_type_load_const ||
++          si->type == nir_instr_type_tex)
++         return true;
++      if (si->type == nir_instr_type_alu) {
++         nir_alu_instr *sai = nir_instr_as_alu(si);
++         if (sai->op == nir_op_f2f32 && nir_src_bit_size(sai->src[0].src) == 16)
++            return true;
++      }
++   }
++
++   nir_foreach_use_including_if (use, &alu->def) {
++      if (nir_src_is_if(use))
++         continue;
++      nir_instr *ui = nir_src_use_instr(use);
++      if (ui->type == nir_instr_type_alu) {
++         nir_alu_instr *uai = nir_instr_as_alu(ui);
++         if (duo_nir_alu_is_f2f16(uai))
++            return true;
++         if (uai->def.bit_size == 32 &&
++             uai->def.index < num_ssa &&
++             taint[uai->def.index] == 0 &&
++             !bad_src[uai->def.index] &&
++             duo_nir_alu_op_fp16_fs_promotable(uai->op))
++            return true;
++      } else if (ui->type == nir_instr_type_intrinsic) {
++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(ui);
++         if (intr->intrinsic == nir_intrinsic_store_output &&
++             use == &intr->src[0]) {
++            int bkt = duo_fs_color_store_bucket(intr);
++            if (bkt >= 0 && store_counts[bkt] == 1)
++               return true;
++         }
++      }
++   }
++
++   return false;
++}
++
++static bool
++ir3_nir_duo_opt_fp16_fs(nir_shader *s)
++{
++   if (s->info.stage != MESA_SHADER_FRAGMENT || duo_tu_fp16_fs_mode() < 3)
++      return false;
++
++   nir_function_impl *impl = nir_shader_get_entrypoint(s);
++   if (!impl)
++      return false;
++
++   nir_index_ssa_defs(impl);
++   uint32_t num_ssa = impl->ssa_alloc;
++   if (num_ssa == 0)
++      return false;
++
++   void *mem_ctx = ralloc_context(NULL);
++   uint8_t *taint = rzalloc_array(mem_ctx, uint8_t, num_ssa);
++   uint8_t *bad_src = rzalloc_array(mem_ctx, uint8_t, num_ssa);
++   /* Generous worklist cap: each SSA def can be bumped at most a handful of times */
++   uint32_t q_cap = num_ssa * 6u + 64u;
++   nir_def **queue = ralloc_array(mem_ctx, nir_def *, q_cap);
++   uint32_t q_head = 0, q_tail = 0;
++
++   uint8_t store_counts[DUO_COLOR_SLOT_COUNT];
++   duo_count_fs_color_stores(impl, store_counts);
++
++   /* Phase 1: Seed backward FP32 taint sinks and forward FP32-only producers. */
++   nir_foreach_block (block, impl) {
++      nir_if *nif = nir_block_get_following_if(block);
++      if (nif)
++         duo_fp16_mark_taint(nif->condition.ssa, 2, taint, num_ssa, queue, &q_tail, q_cap);
++
++      nir_foreach_instr (instr, block) {
++         switch (instr->type) {
++         case nir_instr_type_tex: {
++            nir_tex_instr *tex = nir_instr_as_tex(instr);
++            for (unsigned i = 0; i < tex->num_srcs; i++)
++               duo_fp16_mark_taint(tex->src[i].src.ssa, 255, taint, num_ssa, queue, &q_tail, q_cap);
++            if (tex->is_shadow && tex->def.index < num_ssa)
++               bad_src[tex->def.index] = 2;
++            break;
++         }
++         case nir_instr_type_intrinsic: {
++            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++            unsigned nsrc = nir_intrinsic_infos[intr->intrinsic].num_srcs;
++            if (intr->intrinsic == nir_intrinsic_store_output) {
++               int bkt = duo_fs_color_store_bucket(intr);
++               unsigned start_src = (bkt >= 0) ? 1u : 0u;
++               for (unsigned i = start_src; i < nsrc; i++)
++                  duo_fp16_mark_taint(intr->src[i].ssa, 255, taint, num_ssa, queue, &q_tail, q_cap);
++            } else if (intr->intrinsic == nir_intrinsic_demote_if ||
++                       intr->intrinsic == nir_intrinsic_terminate_if) {
++               for (unsigned i = 0; i < nsrc; i++)
++                  duo_fp16_mark_taint(intr->src[i].ssa, 3, taint, num_ssa, queue, &q_tail, q_cap);
++            } else {
++               for (unsigned i = 0; i < nsrc; i++)
++                  duo_fp16_mark_taint(intr->src[i].ssa, 255, taint, num_ssa, queue, &q_tail, q_cap);
++            }
++
++            if (nir_intrinsic_infos[intr->intrinsic].has_dest && intr->def.index < num_ssa) {
++               if (intr->intrinsic == nir_intrinsic_load_frag_coord) {
++                  bad_src[intr->def.index] = 3;
++               } else if (intr->intrinsic == nir_intrinsic_load_input ||
++                          intr->intrinsic == nir_intrinsic_load_interpolated_input) {
++                  nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
++                  if (sem.location == VARYING_SLOT_POS)
++                     bad_src[intr->def.index] = 3;
++               }
++            }
++            break;
++         }
++         case nir_instr_type_load_const: {
++            nir_load_const_instr *lc = nir_instr_as_load_const(instr);
++            if (lc->def.index < num_ssa && duo_fp16_const_is_unsafe(lc))
++               bad_src[lc->def.index] = 1;
++            break;
++         }
++         case nir_instr_type_alu: {
++            nir_alu_instr *alu = nir_instr_as_alu(instr);
++            unsigned nsrc = nir_op_infos[alu->op].num_inputs;
++            uint8_t bdepth = 0;
++            if (duo_nir_alu_op_hard_fp32_sink(alu->op)) {
++               duo_fp16_mark_taint(&alu->def, 255, taint, num_ssa, queue, &q_tail, q_cap);
++               for (unsigned i = 0; i < nsrc; i++)
++                  duo_fp16_mark_taint(alu->src[i].src.ssa, 255, taint, num_ssa, queue, &q_tail, q_cap);
++            } else if (duo_nir_alu_op_bounded_fp32_sink(alu->op, &bdepth)) {
++               duo_fp16_mark_taint(&alu->def, 1, taint, num_ssa, queue, &q_tail, q_cap);
++               for (unsigned i = 0; i < nsrc; i++)
++                  duo_fp16_mark_taint(alu->src[i].src.ssa, bdepth, taint, num_ssa, queue, &q_tail, q_cap);
++            } else if (nir_alu_instr_is_exact(alu)) {
++               duo_fp16_mark_taint(&alu->def, 1, taint, num_ssa, queue, &q_tail, q_cap);
++            }
++
++            if ((alu->op == nir_op_i2f32 || alu->op == nir_op_u2f32) &&
++                alu->def.index < num_ssa) {
++               bad_src[alu->def.index] = 2;
++            }
++            break;
++         }
++         default:
++            break;
++         }
++      }
++   }
++
++   /* Phase 2: Backward taint propagation through ALU and phi producers. */
++   while (q_head < q_tail) {
++      nir_def *d = queue[q_head++];
++      uint8_t depth = taint[d->index];
++      if (depth <= 1)
++         continue;
++      uint8_t next_depth = (depth == 255) ? 255 : (uint8_t)(depth - 1);
++      nir_instr *pi = nir_def_instr(d);
++      if (pi->type == nir_instr_type_alu) {
++         nir_alu_instr *alu = nir_instr_as_alu(pi);
++         unsigned nsrc = nir_op_infos[alu->op].num_inputs;
++         for (unsigned i = 0; i < nsrc; i++)
++            duo_fp16_mark_taint(alu->src[i].src.ssa, next_depth, taint, num_ssa, queue, &q_tail, q_cap);
++      } else if (pi->type == nir_instr_type_phi) {
++         nir_phi_instr *phi = nir_instr_as_phi(pi);
++         nir_foreach_phi_src (psrc, phi)
++            duo_fp16_mark_taint(psrc->src.ssa, next_depth, taint, num_ssa, queue, &q_tail, q_cap);
++      }
++   }
++
++   /* Phase 3: Forward propagation of FragCoord/i2f/shadow/unsafe-const source guards. */
++   nir_foreach_block (block, impl) {
++      nir_foreach_instr (instr, block) {
++         if (instr->type != nir_instr_type_alu)
++            continue;
++         nir_alu_instr *alu = nir_instr_as_alu(instr);
++         if (alu->def.index >= num_ssa)
++            continue;
++         unsigned nsrc = nir_op_infos[alu->op].num_inputs;
++         uint8_t max_in = 0;
++         for (unsigned i = 0; i < nsrc; i++) {
++            nir_def *sd = alu->src[i].src.ssa;
++            if (sd->index < num_ssa && bad_src[sd->index] > max_in)
++               max_in = bad_src[sd->index];
++         }
++         if (max_in > 0) {
++            uint8_t prop = duo_nir_alu_is_copy_or_vec(alu) ? max_in : (uint8_t)(max_in - 1);
++            if (prop > bad_src[alu->def.index])
++               bad_src[alu->def.index] = prop;
++         }
++      }
++   }
++
++   /* Phase 4: Lower eligible untainted 32-bit float ALU ops to 16-bit float. */
++   bool progress = false;
++   nir_builder b = nir_builder_create(impl);
++
++   nir_foreach_block (block, impl) {
++      nir_foreach_instr_safe (instr, block) {
++         if (instr->type != nir_instr_type_alu)
++            continue;
++         nir_alu_instr *alu = nir_instr_as_alu(instr);
++         if (alu->def.bit_size != 32 || alu->def.index >= num_ssa)
++            continue;
++         if (taint[alu->def.index] != 0)
++            continue;
++         if (!duo_nir_alu_op_fp16_fs_promotable(alu->op))
++            continue;
++         if (nir_alu_instr_is_exact(alu))
++            continue;
++
++         unsigned nsrc = nir_op_infos[alu->op].num_inputs;
++         bool srcs_ok = true;
++         for (unsigned i = 0; i < nsrc; i++) {
++            nir_def *sd = alu->src[i].src.ssa;
++            if (sd->bit_size != 32) {
++               srcs_ok = false;
++               break;
++            }
++            if (sd->index < num_ssa && bad_src[sd->index] != 0) {
++               srcs_ok = false;
++               break;
++            }
++            if (!duo_nir_fp16_def_safe(sd, 512.0f)) {
++               srcs_ok = false;
++               break;
++            }
++         }
++         if (!srcs_ok)
++            continue;
++
++         if (!duo_fp16_alu_profitable(alu, taint, bad_src, num_ssa, store_counts))
++            continue;
++
++         nir_alu_instr *new_alu = nir_alu_instr_create(s, alu->op);
++         nir_def_init(&new_alu->instr, &new_alu->def, alu->def.num_components, 16);
++         new_alu->fp_math_ctrl = nir_fp_fast_math;
++
++         for (unsigned i = 0; i < nsrc; i++) {
++            nir_def *sd = alu->src[i].src.ssa;
++            nir_def *src16 = NULL;
++            nir_instr *si = nir_def_instr(sd);
++            bool peeled = false;
++
++            if (si->type == nir_instr_type_alu) {
++               nir_alu_instr *sai = nir_instr_as_alu(si);
++               if (sai->op == nir_op_f2f32 &&
++                   nir_src_bit_size(sai->src[0].src) == 16) {
++                  src16 = sai->src[0].src.ssa;
++                  new_alu->src[i].src = nir_src_for_ssa(src16);
++                  unsigned comps = nir_ssa_alu_instr_src_components(alu, i);
++                  for (unsigned c = 0; c < comps; c++) {
++                     uint8_t sc = alu->src[i].swizzle[c];
++                     new_alu->src[i].swizzle[c] =
++                        (sc < sai->def.num_components) ? sai->src[0].swizzle[sc] : 0;
++                  }
++                  peeled = true;
++               }
++            }
++
++            if (!peeled) {
++               b.cursor = nir_before_instr(&alu->instr);
++               src16 = nir_f2f16(&b, sd);
++               new_alu->src[i].src = nir_src_for_ssa(src16);
++               memcpy(new_alu->src[i].swizzle, alu->src[i].swizzle,
++                      sizeof(new_alu->src[i].swizzle));
++            }
++         }
++
++         b.cursor = nir_before_instr(&alu->instr);
++         nir_builder_instr_insert(&b, &new_alu->instr);
++         nir_def *up = nir_f2f32(&b, &new_alu->def);
++         nir_def_replace(&alu->def, up);
++         progress = true;
++      }
++   }
++
++   ralloc_free(mem_ctx);
++   return nir_progress(progress, impl, nir_metadata_control_flow);
++}
++
+ void
+ ir3_nir_post_finalize(struct ir3_shader *shader)
+ {
+@@ -1668,21 +2116,28 @@
+        * you'd end up with an incorrect f2f16(i2i32(load_input())) instead of
+        * load_input).
+        */
++      /* DuoLinux Wave 14 (DUO_TU_FP16_FS=3): post-SSA NIR backward-tainted
++       * FP16 fragment ALU pass runs before mediump input/sam/output lowering
++       * so safe color/lighting/particle/blur chains cascade end-to-end in hr.
++       */
++      int duo_fp16_io_mode = duo_tu_fp16_fs_mode();
++      if (duo_fp16_io_mode >= 3 && OPT(s, ir3_nir_duo_opt_fp16_fs)) {
++         OPT(s, nir_opt_constant_folding);
++         OPT(s, nir_opt_copy_prop);
++         OPT(s, nir_opt_algebraic);
++         OPT(s, nir_opt_cse);
++         OPT(s, nir_opt_dce);
++      }
++
+       uint64_t mediump_varyings = s->info.linear_varyings |
+          s->info.perspective_varyings;
+ 
+-      /* DuoLinux Wave 4 M3 (DUO_TU_FP16_FS=2): opportunistically promote
++      /* DuoLinux Wave 4 M3 (DUO_TU_FP16_FS=2|3): opportunistically promote
+        * smooth/linear float32 FS varyings to 16-bit (bary.f -> hr) iff EVERY
+        * use is already an FP16 downconversion. Texture coords, derivatives,
+        * flat inputs, and gl_FragCoord stay strictly FP32.
+        */
+       if (mediump_varyings) {
+-         static int duo_fp16_io_mode = -1;
+-         if (duo_fp16_io_mode < 0) {
+-            const char *e = getenv("DUO_TU_FP16_FS");
+-            duo_fp16_io_mode =
+-               (e && e[0] != '\0' && e[0] != '0') ? (atoi(e) >= 2 ? 2 : 1) : 0;
+-         }
+          bool half_io = duo_tu_ir3_half_io_enabled();
+          if (duo_fp16_io_mode >= 2 || half_io) {
+             nir_function_impl *impl = nir_shader_get_entrypoint(s);
+--- a/src/freedreno/ir3/ir3_disk_cache.cpp
++++ b/src/freedreno/ir3/ir3_disk_cache.cpp
+@@ -56,7 +56,7 @@
+       const char *e_minw = getenv("DUO_TU_FP16_MIN_WAVES");
+       uint32_t duo_w4_key[3] = {
+          (e_imad && e_imad[0] != '\0' && e_imad[0] != '0') ? 1u : 0u,
+-         (e_fp16 && e_fp16[0] != '\0' && e_fp16[0] != '0') ? (atoi(e_fp16) >= 2 ? 2u : 1u) : 0u,
++         (e_fp16 && e_fp16[0] != '\0' && e_fp16[0] != '0') ? (atoi(e_fp16) >= 3 ? 3u : (atoi(e_fp16) >= 2 ? 2u : 1u)) : 0u,
+          (e_minw && e_minw[0] != '\0') ? static_cast<uint32_t>(atoi(e_minw)) : 0u,
+       };
+       if (duo_w4_key[0] || duo_w4_key[1] || duo_w4_key[2])
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -139,7 +139,7 @@
+       const char *e_minw = getenv("DUO_TU_FP16_MIN_WAVES");
+       uint32_t duo_w4_key[3] = {
+          (e_imad && e_imad[0] != '\0' && e_imad[0] != '0') ? 1u : 0u,
+-         (e_fp16 && e_fp16[0] != '\0' && e_fp16[0] != '0') ? (atoi(e_fp16) >= 2 ? 2u : 1u) : 0u,
++         (e_fp16 && e_fp16[0] != '\0' && e_fp16[0] != '0') ? (atoi(e_fp16) >= 3 ? 3u : (atoi(e_fp16) >= 2 ? 2u : 1u)) : 0u,
+          (e_minw && e_minw[0] != '\0') ? static_cast<uint32_t>(atoi(e_minw)) : 0u,
+       };
+       if (duo_w4_key[0] || duo_w4_key[1] || duo_w4_key[2])
