@@ -4075,7 +4075,26 @@ sleep 30
                 lib.updateLaunchConfig(curId, origCfg);
             }
 
-            std::printf("PASS [14/14]: Ledger drsMode/steamMode defaults, DB v4 migration (user_version=4, manual override preserved), --drs 1/0 CLI & Config m_drsCheck UI verified\n");
+            // Verify DP-1 800px zero-overflow guard even with a very long active game banner + DXVK 2.7.1 + DRS Auto
+            deck.ensureTabBuilt(SteamDeckWindow::TabInGameTelemetry);
+            deck.setActiveTab(SteamDeckWindow::TabInGameTelemetry);
+            if (deck.m_activeGameBanner) {
+                deck.m_activeGameBanner->setText(QStringLiteral(
+                    "▶ Hatsune Miku: Project DIVA Mega Mix+ · DXVK 2.7.1 (Recommended) · 540p · Borderless · 40 FPS (Tear-Free) · DRS Auto · 99:59"));
+            }
+            pumpEvents(120);
+            if (deck.minimumSizeHint().width() > 800) {
+                return fail(QStringLiteral("Long active game banner pushed SteamDeckWindow minimumSizeHint().width() to %1 (> 800px DP-1 limit!)")
+                                .arg(deck.minimumSizeHint().width()));
+            }
+            QString telOverflowErr;
+            if (!verifyWidgetInBounds(deck.m_telLogsBtn, &deck, QStringLiteral("Telemetry LogsBtn"), telOverflowErr) ||
+                !verifyWidgetInBounds(deck.m_telRamCard, &deck, QStringLiteral("Telemetry RamCard"), telOverflowErr) ||
+                !verifyWidgetInBounds(deck.m_forceExitBtn, &deck, QStringLiteral("Telemetry ExitBtn"), telOverflowErr)) {
+                return fail(telOverflowErr);
+            }
+
+            std::printf("PASS [14/14]: Ledger drsMode/steamMode defaults, DB v4 migration (user_version=4, manual override preserved), --drs 1/0 CLI, Config m_drsCheck & DP-1 800px long-banner clamp verified\n");
         }
 
         std::printf("DUOSTEAM_SELFTEST_PASS (14/14)\n");

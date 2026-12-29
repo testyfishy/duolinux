@@ -2659,6 +2659,8 @@ void SteamDeckWindow::ensureMainShellBuilt() {
     shellLay->addWidget(m_header);
 
     m_tabStack = new QStackedWidget(m_mainShellPage);
+    m_tabStack->setMinimumWidth(0);
+    m_tabStack->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
     for (int i = 0; i < 7; ++i) {
         m_tabPlaceholders[i] = new QWidget(m_tabStack);
         m_tabStack->addWidget(m_tabPlaceholders[i]);
@@ -3987,14 +3989,21 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
         auto *card = new QFrame(m_telTilesContainer);
         card->setObjectName(QStringLiteral("CardFrame"));
         card->setFixedHeight(68);
+        card->setMinimumWidth(0);
         auto *v = new QVBoxLayout(card);
         v->setContentsMargins(9, 4, 9, 4);
         v->setSpacing(1);
         auto *t = new QLabel(title, card);
+        t->setMinimumWidth(0);
+        t->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         t->setStyleSheet(QStringLiteral("color: #8B95A7; font-size: 9px; font-weight: 800;"));
         valOut = new QLabel(QStringLiteral("--"), card);
+        valOut->setMinimumWidth(0);
+        valOut->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         valOut->setStyleSheet(QStringLiteral("color: %1; font-size: 16px; font-weight: 800;").arg(accentHex));
         subOut = new QLabel(QStringLiteral("--"), card);
+        subOut->setMinimumWidth(0);
+        subOut->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         subOut->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 10px; font-weight: 600;"));
         v->addWidget(t);
         v->addWidget(valOut);
@@ -4010,12 +4019,17 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
     m_telRamCard = new QFrame(m_telTilesContainer);
     m_telRamCard->setObjectName(QStringLiteral("CardFrame"));
     m_telRamCard->setFixedHeight(68);
+    m_telRamCard->setMinimumWidth(0);
     auto *ramLay = new QVBoxLayout(m_telRamCard);
     ramLay->setContentsMargins(9, 4, 9, 4);
     ramLay->setSpacing(3);
     auto *ramTitle = new QLabel(QStringLiteral("MEMORY"), m_telRamCard);
+    ramTitle->setMinimumWidth(0);
+    ramTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     ramTitle->setStyleSheet(QStringLiteral("color: #8B95A7; font-size: 9px; font-weight: 800;"));
     m_telRamVal = new QLabel(QStringLiteral("-- / -- GB"), m_telRamCard);
+    m_telRamVal->setMinimumWidth(0);
+    m_telRamVal->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_telRamVal->setStyleSheet(QStringLiteral("color: #E2E8F0; font-size: 13px; font-weight: 800;"));
     m_telRamBar = new QProgressBar(m_telRamCard);
     m_telRamBar->setRange(0, 100);
@@ -4114,10 +4128,14 @@ QWidget *SteamDeckWindow::createInGameTelemetryPane() {
     sLay->addLayout(volRow, 1);
     lay->addWidget(sliderCard);
 
-    // Row 5: Active Game Status Banner + Logs button
+    // Row 5: Active Game Status Banner + Logs button (strictly Ignored width so long titles NEVER push DP-1 > 800px!)
     auto *bannerRow = new QHBoxLayout();
     bannerRow->setSpacing(8);
     m_activeGameBanner = new QLabel(QStringLiteral("No active game"), w);
+    m_activeGameBanner->setMinimumWidth(0);
+    m_activeGameBanner->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_activeGameBanner->setMinimumHeight(32);
+    m_activeGameBanner->setMaximumHeight(34);
     m_activeGameBanner->setStyleSheet(QStringLiteral(
         "color: #94A3B8; background: #0A101B; border: 1px solid #1E293B; border-radius: 9px;"
         "padding: 5px 12px; font-size: 12px; font-weight: 600;"));
@@ -6258,7 +6276,16 @@ void SteamDeckWindow::updateLiveTelemetry() {
                              ? (t.gpuTempC > 0 ? QStringLiteral("%1 MHz · %2°C").arg(t.gpuMhz).arg(t.gpuTempC)
                                                : QStringLiteral("%1 MHz").arg(t.gpuMhz))
                              : QStringLiteral("--"));
-    m_telGpuSub->setText(isGameRunning() ? graphicsBackendLabel(m_runningGame.launchCfg.graphicsBackend)
+    auto compactGpuLabel = [](GraphicsBackend g) -> QString {
+        switch (g) {
+        case GraphicsBackend::DxvkMainline: return QStringLiteral("DXVK 2.7.1");
+        case GraphicsBackend::DxvkSarek:    return QStringLiteral("DXVK-Sarek");
+        case GraphicsBackend::WineD3dGl:    return QStringLiteral("WineD3D GL");
+        case GraphicsBackend::Native:       return QStringLiteral("Native");
+        }
+        return QStringLiteral("DXVK 2.7.1");
+    };
+    m_telGpuSub->setText(isGameRunning() ? compactGpuLabel(m_runningGame.launchCfg.graphicsBackend)
                                          : QStringLiteral("Ready"));
 
     const double ramUsedGb = static_cast<double>(t.ramUsedMb) / 1024.0;
@@ -6271,14 +6298,23 @@ void SteamDeckWindow::updateLiveTelemetry() {
 
     if (isGameRunning()) {
         const qint64 secs = m_sessionTimer.elapsed() / 1000LL;
-        m_activeGameBanner->setText(QStringLiteral("▶ %1  ·  %2  ·  %3")
-                                        .arg(m_runningGame.title,
-                                             m_runningGame.launchCfg.summaryString(),
-                                             duoshared::formatDuration(static_cast<double>(secs))));
+        const QString drsTag = (m_runningGame.launchCfg.drsMode == DrsMode::Auto)
+                                   ? QStringLiteral(" · DRS")
+                                   : QString();
+        const QString rawBanner = QStringLiteral("▶ %1 · %2 · %3%4 · %5")
+                                      .arg(m_runningGame.title,
+                                           compactGpuLabel(m_runningGame.launchCfg.graphicsBackend),
+                                           fpsCapLabel(m_runningGame.launchCfg.fpsCap),
+                                           drsTag,
+                                           duoshared::formatDuration(static_cast<double>(secs)));
+        const int availPx = std::max(240, m_activeGameBanner->width() - 26);
+        m_activeGameBanner->setText(m_activeGameBanner->fontMetrics().elidedText(rawBanner, Qt::ElideRight, availPx));
+        m_activeGameBanner->setToolTip(rawBanner);
         if (m_stage)
             m_stage->showRunningOverlay(m_runningGame, t, secs);
     } else {
         m_activeGameBanner->setText(QStringLiteral("No active game"));
+        m_activeGameBanner->setToolTip(QString());
     }
 }
 
