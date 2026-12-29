@@ -1,32 +1,23 @@
 From: DuoLinux <duolinux@local>
-Subject: [PATCH 8/8] d3d11: adaptive GPU-feedback Dynamic Resolution Scaling (DRS)
+Subject: [PATCH 8/8] d3d11: adaptive GPU-feedback DRS + SV_Position FragCoord fix + Post-HDR scaler
 
 Stacks cleanly on top of 0001..0006 while preserving 100% of 0007's static
-DUO_DXVK_RT_SCALE / DUO_DXVK_SHADOW_SCALE viewport, scissor, and copy scaling
-(0007 was diffed against base v2.7.1 and overlapped 0002/0003/0005 hunks).
+DUO_DXVK_RT_SCALE / DUO_DXVK_SHADOW_SCALE viewport, scissor, and copy scaling.
 
-Adds a zero-stall, hitch-free closed-loop GPU-time feedback DRS controller
-(DxvkDrsController) attached to D3D11Device and triggered at Present():
-- Env controls (via 0001 dynamic env::getEnvVar):
-  - DUO_DXVK_DRS_TARGET_FPS (default 0 = disabled, 100% bit-identical to 0001..0007)
-  - DUO_DXVK_DRS_MIN_SCALE (default 0.50, clamped [0.375, 1.00])
-  - DUO_DXVK_DRS_MAX_SCALE (default 1.00, clamped [min_scale, 1.00])
-  - DUO_DXVK_DRS_DOWN_FRAMES (default 25 frames, or derived from DUO_DXVK_DRS_HYSTERESIS)
-  - DUO_DXVK_DRS_UP_FRAMES (default 120 frames, or derived from DUO_DXVK_DRS_HYSTERESIS)
-  - DUO_DXVK_DRS_EVICT_FRAMES (default 600 idle frames; 0 = evict only on resize)
-  - DUO_DXVK_DRS_PREALLOC (0/1: pre-allocate ladder tiers at texture creation for 0-alloc switches)
-  - DUO_DXVK_DRS_LOG (0/1: log tier transitions, microsecond SetDrsTier/initCs/RefreshDrsBindings
-    timings, idle evictions, and >=50 ms frame spike attribution)
-- Discrete scale ladder {0.50, 0.625, 0.75, 0.875, 1.00} (plus 0.375 if min_scale < 0.50)
-- Post-transition EWMA reset + cooldown (15 down / 45 up frames) and wider deadband
-  (down > 0.92*target, up < 0.70*target) to prevent mid-song tier oscillation
-- Warm tier cache: keeps visited tiers resident (no eager 2-tier eviction thrash during ramps),
-  evicts idle tiers after 600 frames (60-frame cadence), immediately evicts all inactive tiers
-  and drains in-flight CS/GPU references in D3D11SwapChain::ChangeProperties on resize, plus
-  cross-format CopyImage blit fallback when DUO_DXVK_SDR_RT narrows one side.
+Key capabilities:
+- Zero-stall, hitch-free closed-loop GPU-time feedback DRS controller (DxvkDrsController)
+  with warm tier cache, DUO_DXVK_DRS_PREALLOC=1, smooth hysteresis (down=25/up=120),
+  post-transition EWMA reset + cooldown, and microsecond spike attribution under DUO_DXVK_DRS_LOG=1.
+- Automatic Pixel Shader SV_Position (BuiltInFragCoord) DRS compensation via
+  DxbcPushConstants (offset 8: vec2 duoDrsInvScale = 1/scaleX, 1/scaleY), enabled
+  whenever any RT scaler is active (override DUO_DXVK_DRS_FRAGCOORD=0|1; 100%
+  bit-identical SPIR-V when scaling is off). Fixes screen-space shaders computing
+  uv = SV_Position.xy * cb_invScreenSize (e.g. SSS, bloom, MLAA, tonemap).
+- Opt-in DUO_DXVK_POST_HDR_SCALE=[0.25..0.995] (default 1.0 = disabled) scaling
+  small offscreen floating-point HDR blur/post RTs (256..640 x 128..480, no DSV/UAV).
 
 diff --git a/src/d3d11/d3d11_context.cpp b/src/d3d11/d3d11_context.cpp
-index f34c887..a4fbd1f 100644
+index f34c887..d2ab4c4 100644
 --- a/src/d3d11/d3d11_context.cpp
 +++ b/src/d3d11/d3d11_context.cpp
 @@ -1,4 +1,5 @@
@@ -104,7 +95,18 @@ index f34c887..a4fbd1f 100644
      if (srcDesc.SampleDesc.Count == 1 || m_parent->GetOptions()->disableMsaa) {
        EmitCs([
          cDstImage  = dstTextureInfo->GetImage(),
-@@ -3457,10 +3506,12 @@ namespace dxvk {
+@@ -3427,6 +3476,10 @@ namespace dxvk {
+         pc.rasterizerSampleCount = 1;
+     }
+ 
++    pc.duoDrsPad       = 0u;
++    pc.duoDrsInvScaleX = (m_duoRtScaleX > 0.0f && m_duoRtScaleX != 1.0f) ? (1.0f / m_duoRtScaleX) : 1.0f;
++    pc.duoDrsInvScaleY = (m_duoRtScaleY > 0.0f && m_duoRtScaleY != 1.0f) ? (1.0f / m_duoRtScaleY) : 1.0f;
++
+     EmitCs([
+       cPushConstants = pc
+     ] (DxvkContext* ctx) {
+@@ -3457,10 +3510,12 @@ namespace dxvk {
          const auto& vp = m_state.rs.viewports[i];
  
          auto* dst = new (m_csData->at(i)) DxvkViewport();
@@ -121,7 +123,7 @@ index f34c887..a4fbd1f 100644
          dst->viewport.minDepth = vp.MinDepth;
          dst->viewport.maxDepth = vp.MaxDepth;
  
-@@ -3471,11 +3522,21 @@ namespace dxvk {
+@@ -3471,11 +3526,21 @@ namespace dxvk {
              D3D11_VIEWPORT_BOUNDS_MAX };
          } else if (i < m_state.rs.numScissors) {
            const auto& sr = m_state.rs.scissors[i];
@@ -148,7 +150,7 @@ index f34c887..a4fbd1f 100644
          }
        }
      } else {
-@@ -3651,6 +3712,61 @@ namespace dxvk {
+@@ -3651,6 +3716,61 @@ namespace dxvk {
      // D3D11 doesn't have the concept of a framebuffer object,
      // so we'll just create a new one every time the render
      // target bindings are updated. Set up the attachments.
@@ -210,20 +212,25 @@ index f34c887..a4fbd1f 100644
      for (UINT i = 0; i < m_state.om.rtvs.size(); i++) {
        if (m_state.om.rtvs[i] != nullptr) {
          attachments.color[i].view = m_state.om.rtvs[i]->GetImageView();
-@@ -3675,6 +3791,12 @@ namespace dxvk {
+@@ -3675,14 +3795,49 @@ namespace dxvk {
        ctx->bindRenderTargets(Forwarder::move(cAttachments), 0u);
      });
  
+-    // If necessary, update push constant for the sample count
+-    if (m_state.om.sampleCount != sampleCount) {
++    bool duoScaleChanged = false;
 +    if (unlikely(duoSx != m_duoRtScaleX || duoSy != m_duoRtScaleY)) {
 +      m_duoRtScaleX = duoSx;
 +      m_duoRtScaleY = duoSy;
 +      ApplyViewportState();
++      duoScaleChanged = true;
 +    }
 +
-     // If necessary, update push constant for the sample count
-     if (m_state.om.sampleCount != sampleCount) {
++    // If necessary, update push constant for the sample count / DRS FragCoord inv-scale
++    if (m_state.om.sampleCount != sampleCount || unlikely(duoScaleChanged)) {
        m_state.om.sampleCount = sampleCount;
-@@ -3683,6 +3805,33 @@ namespace dxvk {
+       ApplyRasterizerSampleCount();
+     }
    }
  
  
@@ -257,7 +264,7 @@ index f34c887..a4fbd1f 100644
    template<typename ContextType>
    void D3D11CommonContext<ContextType>::BindDrawBuffers(
            D3D11Buffer*                     pBufferForArgs,
-@@ -4268,6 +4417,71 @@ namespace dxvk {
+@@ -4268,6 +4423,71 @@ namespace dxvk {
      if (dstIsImage && srcIsImage) {
        if constexpr (!IsDeferred)
          pDstTexture->BumpWriteGen();
@@ -329,7 +336,7 @@ index f34c887..a4fbd1f 100644
        EmitCs([
          cDstImage  = pDstTexture->GetImage(),
          cSrcImage  = pSrcTexture->GetImage(),
-@@ -4292,6 +4506,15 @@ namespace dxvk {
+@@ -4292,6 +4512,15 @@ namespace dxvk {
          }
        });
      } else {
@@ -345,7 +352,17 @@ index f34c887..a4fbd1f 100644
        // Since each subresource uses a dedicated buffer, we are going
        // to need one call per subresource for staging resource copies
        for (uint32_t i = 0; i < pDstLayers->layerCount; i++) {
-@@ -5620,6 +5843,13 @@ namespace dxvk {
+@@ -4920,6 +5149,9 @@ namespace dxvk {
+       // Initialize push constants
+       DxbcPushConstants pc;
+       pc.rasterizerSampleCount = 1;
++      pc.duoDrsPad = 0;
++      pc.duoDrsInvScaleX = 1.0f;
++      pc.duoDrsInvScaleY = 1.0f;
+       ctx->pushData(VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(pc), &pc);
+     });
+   }
+@@ -5620,6 +5852,13 @@ namespace dxvk {
      if (DstSubresource >= pDstTexture->CountSubresources())
        return;
  
@@ -1024,10 +1041,10 @@ index 0b963ae..07fb948 100644
    }
  
 diff --git a/src/d3d11/d3d11_texture.cpp b/src/d3d11/d3d11_texture.cpp
-index 6c0e27a..6017084 100644
+index 8a060a2..2e57e82 100644
 --- a/src/d3d11/d3d11_texture.cpp
 +++ b/src/d3d11/d3d11_texture.cpp
-@@ -46,6 +46,26 @@ namespace dxvk {
+@@ -60,6 +60,37 @@ namespace dxvk {
      return (support.optimal & req) == req;
    }
  
@@ -1051,10 +1068,21 @@ index 6c0e27a..6017084 100644
 +    return s;
 +  }
 +
++  static float DuoPostHdrScaleFactor() {
++    static const float s = DuoParseScaleEnv("DUO_DXVK_POST_HDR_SCALE");
++    return s;
++  }
++
++  static bool DuoIsHdrFloatFormat(DXGI_FORMAT fmt) {
++    return fmt == DXGI_FORMAT_R16G16B16A16_FLOAT
++        || fmt == DXGI_FORMAT_R16G16B16A16_TYPELESS
++        || fmt == DXGI_FORMAT_R11G11B10_FLOAT;
++  }
++
    static bool DuoR16fRtEnabled() {
      static const bool enabled = [] {
        std::string v = env::getEnvVar("DUO_DXVK_R16F_RT");
-@@ -96,6 +116,40 @@ namespace dxvk {
+@@ -110,6 +141,53 @@ namespace dxvk {
      imageInfo.initialLayout   = VK_IMAGE_LAYOUT_UNDEFINED;
      imageInfo.shared          = vkImage != VK_NULL_HANDLE;
  
@@ -1068,10 +1096,19 @@ index 6c0e27a..6017084 100644
 +        !(m_desc.MiscFlags & duoSharedMisc) &&
 +        (m_desc.BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL))) {
 +      float scale = 1.0f;
++      bool isPostHdr = false;
 +      if (m_desc.Width == m_desc.Height && m_desc.Width >= 1024) {
 +        scale = DuoShadowScaleFactor();
 +      } else if (m_desc.Width > m_desc.Height && m_desc.Width >= 1024 && m_desc.Height >= 576) {
 +        scale = DuoRtScaleFactor();
++      } else if (m_desc.Width > m_desc.Height &&
++                 m_desc.Width >= 256 && m_desc.Width <= 640 &&
++                 m_desc.Height >= 128 && m_desc.Height <= 480 &&
++                 m_desc.ArraySize == 1 &&
++                 !(m_desc.BindFlags & D3D11_BIND_DEPTH_STENCIL) &&
++                 DuoIsHdrFloatFormat(m_desc.Format)) {
++        scale = DuoPostHdrScaleFactor();
++        isPostHdr = (scale < 0.995f);
 +      }
 +      if (scale < 0.995f) {
 +        uint32_t sw = std::max(64u, (uint32_t(m_desc.Width * scale + 0.5f) + 1u) & ~1u);
@@ -1080,6 +1117,10 @@ index 6c0e27a..6017084 100644
 +        imageInfo.extent.height = sh;
 +        m_duoScaleX.store(float(sw) / float(m_desc.Width), std::memory_order_relaxed);
 +        m_duoScaleY.store(float(sh) / float(m_desc.Height), std::memory_order_relaxed);
++        if (isPostHdr) {
++          Logger::info(str::format("D3D11: DUO_DXVK_POST_HDR_SCALE scaled HDR RT (",
++            m_desc.Width, "x", m_desc.Height, ", fmt=", m_desc.Format, ") -> ", sw, "x", sh));
++        }
 +      } else if (m_device->GetDrsController().IsEnabled() &&
 +                 m_desc.ArraySize == 1 &&
 +                 m_desc.Width >= 1280 && m_desc.Height >= 720 &&
@@ -1095,7 +1136,7 @@ index 6c0e27a..6017084 100644
      // Normalise hSharedhandle to INVALID_HANDLE_VALUE to allow passing in nullptr
      if (hSharedHandle == nullptr)
        hSharedHandle = INVALID_HANDLE_VALUE;
-@@ -403,10 +457,65 @@ namespace dxvk {
+@@ -417,10 +495,65 @@ namespace dxvk {
      if (m_11on12.Resource != nullptr)
        vkImage = VkImage(m_11on12.VulkanHandle);
  
@@ -1163,7 +1204,7 @@ index 6c0e27a..6017084 100644
  
      if (m_mapMode == D3D11_COMMON_TEXTURE_MAP_MODE_DIRECT) {
        m_mapStorage = m_image->storage();
-@@ -423,7 +532,157 @@ namespace dxvk {
+@@ -437,7 +570,157 @@ namespace dxvk {
    
    
    D3D11CommonTexture::~D3D11CommonTexture() {
@@ -1322,7 +1363,7 @@ index 6c0e27a..6017084 100644
    }
    
    
-@@ -563,20 +822,35 @@ namespace dxvk {
+@@ -577,20 +860,35 @@ namespace dxvk {
      if (!m_ubwcNarrowed.load(std::memory_order_acquire))
        return;
  
@@ -1761,6 +1802,178 @@ index 20bec08..9489e27 100644
    'd3d11_enums.cpp',
    'd3d11_features.cpp',
    'd3d11_fence.cpp',
+diff --git a/src/dxbc/dxbc_analysis.cpp b/src/dxbc/dxbc_analysis.cpp
+index c1eb262..6117320 100644
+--- a/src/dxbc/dxbc_analysis.cpp
++++ b/src/dxbc/dxbc_analysis.cpp
+@@ -18,6 +18,15 @@ namespace dxvk {
+     // declare the shader input and output interfaces.
+     m_analysis->clipCullIn  = getClipCullInfo(m_isgn);
+     m_analysis->clipCullOut = getClipCullInfo(m_osgn);
++
++    if (programInfo.type() == DxbcProgramType::PixelShader && m_isgn != nullptr) {
++      for (auto e = m_isgn->begin(); e != m_isgn->end(); e++) {
++        if (e->systemValue == DxbcSystemValue::Position) {
++          m_analysis->usesPsPosition = true;
++          break;
++        }
++      }
++    }
+   }
+   
+   
+diff --git a/src/dxbc/dxbc_analysis.h b/src/dxbc/dxbc_analysis.h
+index aa4fcc2..026f4e2 100644
+--- a/src/dxbc/dxbc_analysis.h
++++ b/src/dxbc/dxbc_analysis.h
+@@ -61,6 +61,7 @@ namespace dxvk {
+     bool usesDerivatives  = false;
+     bool usesKill         = false;
+     bool usesSampleCount  = false;
++    bool usesPsPosition   = false;
+   };
+   
+   /**
+diff --git a/src/dxbc/dxbc_compiler.cpp b/src/dxbc/dxbc_compiler.cpp
+index f6b16f4..2cae458 100644
+--- a/src/dxbc/dxbc_compiler.cpp
++++ b/src/dxbc/dxbc_compiler.cpp
+@@ -1,7 +1,31 @@
++#include "../util/util_env.h"
+ #include "dxbc_compiler.h"
+ 
+ namespace dxvk {
+ 
++  static bool DuoDrsFragCoordEnabled() {
++    static const bool enabled = [] {
++      std::string ov = env::getEnvVar("DUO_DXVK_DRS_FRAGCOORD");
++      if (ov == "0" || ov == "off" || ov == "false")
++        return false;
++      if (ov == "1" || ov == "on" || ov == "true")
++        return true;
++      auto hasScale = [](const char* name, bool gtZero) {
++        std::string v = env::getEnvVar(name);
++        if (v.empty()) return false;
++        try {
++          float f = std::stof(v);
++          return gtZero ? (f > 0.0f) : (f >= 0.25f && f < 0.995f);
++        } catch (...) { return false; }
++      };
++      return hasScale("DUO_DXVK_DRS_TARGET_FPS", true)
++          || hasScale("DUO_DXVK_RT_SCALE", false)
++          || hasScale("DUO_DXVK_SHADOW_SCALE", false)
++          || hasScale("DUO_DXVK_POST_HDR_SCALE", false);
++    }();
++    return enabled;
++  }
++
+   constexpr uint32_t Icb_BindingSlotId   = 14;
+   constexpr uint32_t Icb_MaxBakedDwords  = 64;
+   
+@@ -6504,13 +6528,36 @@ namespace dxvk {
+         
+         uint32_t componentIndex = 3;
+         uint32_t t_f32   = m_module.defFloatType(32);
++        uint32_t t_vec4  = getVectorTypeId(fragCoord.type);
+         uint32_t v_wComp = m_module.opCompositeExtract(t_f32, fragCoord.id, 1, &componentIndex);
+                  v_wComp = m_module.opFDiv(t_f32, m_module.constf32(1.0f), v_wComp);
+         
+         fragCoord.id = m_module.opCompositeInsert(
+-          getVectorTypeId(fragCoord.type),
+-          v_wComp, fragCoord.id,
++          t_vec4, v_wComp, fragCoord.id,
+           1, &componentIndex);
++
++        // When DRS or static RT scaling renders into a reduced-extent RT,
++        // rescale FragCoord.xy by (1/scaleX, 1/scaleY) so shaders computing
++        // uv = SV_Position.xy * cb_invScreenSize sample the full [0,1] image.
++        if (m_duoDrsInvScaleMember != ~0u && m_pushDataId != 0u) {
++          uint32_t t_vec2   = getVectorTypeId({ DxbcScalarType::Float32, 2u });
++          uint32_t t_ptr    = m_module.defPointerType(t_vec2, spv::StorageClassPushConstant);
++          uint32_t memberId = m_module.constu32(m_duoDrsInvScaleMember);
++          uint32_t invScale = m_module.opLoad(t_vec2,
++            m_module.opAccessChain(t_ptr, m_pushDataId, 1u, &memberId));
++
++          uint32_t idx0 = 0u;
++          uint32_t idx1 = 1u;
++          uint32_t invX = m_module.opCompositeExtract(t_f32, invScale, 1u, &idx0);
++          uint32_t invY = m_module.opCompositeExtract(t_f32, invScale, 1u, &idx1);
++          uint32_t fcX  = m_module.opCompositeExtract(t_f32, fragCoord.id, 1u, &idx0);
++          uint32_t fcY  = m_module.opCompositeExtract(t_f32, fragCoord.id, 1u, &idx1);
++          fcX = m_module.opFMul(t_f32, fcX, invX);
++          fcY = m_module.opFMul(t_f32, fcY, invY);
++
++          fragCoord.id = m_module.opCompositeInsert(t_vec4, fcX, fragCoord.id, 1u, &idx0);
++          fragCoord.id = m_module.opCompositeInsert(t_vec4, fcY, fragCoord.id, 1u, &idx1);
++        }
+         
+         return emitRegisterExtract(fragCoord, mask);
+       } break;
+@@ -7891,13 +7938,27 @@ namespace dxvk {
+     uint32_t uintTypeId = m_module.defIntType(32, 0);
+     uint32_t uint16TypeId = 0u;
+     uint32_t sharedOffset = 0u;
++    uint32_t sharedAlign = sizeof(uint32_t);
+ 
+     if (m_analysis->usesSampleCount) {
+       members.push_back(uintTypeId);
+-      offsets.push_back(sharedOffset);
++      offsets.push_back(0u);
+       names.push_back("RasterizerSampleCount");
+ 
+-      sharedOffset += sizeof(uint32_t);
++      sharedOffset = sizeof(uint32_t);
++    }
++
++    if (m_programInfo.type() == DxbcProgramType::PixelShader &&
++        m_analysis->usesPsPosition &&
++        DuoDrsFragCoordEnabled()) {
++      uint32_t vec2TypeId = getVectorTypeId({ DxbcScalarType::Float32, 2u });
++      m_duoDrsInvScaleMember = uint32_t(members.size());
++      members.push_back(vec2TypeId);
++      offsets.push_back(8u);
++      names.push_back("DuoDrsInvScale");
++
++      sharedOffset = 16u;
++      sharedAlign = 8u;
+     }
+ 
+     // Per-stage push constants. In compute shaders, we can use the
+@@ -7996,7 +8057,7 @@ namespace dxvk {
+       return;
+ 
+     // Write back metadata
+-    m_sharedPushData = DxvkPushDataBlock(0u, sharedOffset, sizeof(uint32_t), 0u);
++    m_sharedPushData = DxvkPushDataBlock(0u, sharedOffset, sharedAlign, 0u);
+     m_localPushData = DxvkPushDataBlock(MaxSharedPushDataSize, localOffset, localAlign, resourceMask);
+ 
+     // Declare the actual push constant type and variable
+diff --git a/src/dxbc/dxbc_compiler.h b/src/dxbc/dxbc_compiler.h
+index b47321e..faf561e 100644
+--- a/src/dxbc/dxbc_compiler.h
++++ b/src/dxbc/dxbc_compiler.h
+@@ -477,6 +477,7 @@ namespace dxvk {
+     std::array<DxbcUav,             64> m_uavs;
+ 
+     uint32_t m_pushDataId = 0u;
++    uint32_t m_duoDrsInvScaleMember = ~0u;
+     uint32_t m_samplerHeapId = 0u;
+ 
+     DxvkPushDataBlock m_sharedPushData;
+diff --git a/src/dxbc/dxbc_util.h b/src/dxbc/dxbc_util.h
+index 0001fb1..91fbc17 100644
+--- a/src/dxbc/dxbc_util.h
++++ b/src/dxbc/dxbc_util.h
+@@ -10,6 +10,9 @@ namespace dxvk {
+    */
+   struct DxbcPushConstants {
+     uint32_t rasterizerSampleCount;
++    uint32_t duoDrsPad;
++    float    duoDrsInvScaleX;
++    float    duoDrsInvScaleY;
+   };
+ 
+ 
 diff --git a/src/dxvk/dxvk_device.h b/src/dxvk/dxvk_device.h
 index b22380a..2ffe151 100644
 --- a/src/dxvk/dxvk_device.h
