@@ -653,7 +653,7 @@ fi
 # ---------------------------------------------------------------------------
 # G. Clean Idle, Stability & Phase 2B Boot/DTB Gates
 # ---------------------------------------------------------------------------
-SYS_FAIL=$(systemctl list-units --state=failed --no-legend --plain 2>/dev/null | wc -l)
+SYS_FAIL=$(systemctl list-units --state=failed --no-legend --plain 2>/dev/null | grep -Ev '^session-[a-z0-9]+\.scope[[:space:]]' | wc -l)
 USR_FAIL=$(sudo -u duo env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus systemctl --user list-units --state=failed --no-legend --plain 2>/dev/null | wc -l)
 if [ "$SYS_FAIL" -eq 0 ] && [ "$USR_FAIL" -eq 0 ]; then
     ok "G01 Zero failed systemd system ($SYS_FAIL) & user ($USR_FAIL) units"

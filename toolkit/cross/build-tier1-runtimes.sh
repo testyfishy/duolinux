@@ -619,8 +619,20 @@ build_openmw() {
     rm -rf "$out"
     mkdir -p "$out/lib"
 
+    local bullet_dir="${BUILD_DIR}/src/bullet-3.24"
+    if [ ! -d "$bullet_dir" ]; then
+        local bullet_tar="${BUILD_DIR}/bullet_3.24+dfsg.orig.tar.xz"
+        if [ ! -f "$bullet_tar" ]; then
+            curl -fL --retry 3 -o "${bullet_tar}.tmp" "https://deb.debian.org/debian/pool/main/b/bullet/bullet_3.24+dfsg.orig.tar.xz"
+            mv -f "${bullet_tar}.tmp" "$bullet_tar"
+        fi
+        mkdir -p "$bullet_dir"
+        tar -xJf "$bullet_tar" -C "$bullet_dir" --strip-components=1
+    fi
+
     docker run --rm \
         -v "${src}:/src/openmw:ro" \
+        -v "${bullet_dir}:/src/bullet:ro" \
         -v "${out}:/out" \
         debian:trixie bash -euo pipefail -c '
 export DEBIAN_FRONTEND=noninteractive
@@ -661,6 +673,7 @@ cmake -S /src/openmw -B /tmp/build-openmw -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE=/tmp/tc-arm64.cmake \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/opt/duosteam/arm64-openmw \
+    -DFETCHCONTENT_SOURCE_DIR_BULLET=/src/bullet \
     -DBUILD_OPENMW=ON \
     -DBUILD_OPENCS=OFF \
     -DBUILD_LAUNCHER=OFF \

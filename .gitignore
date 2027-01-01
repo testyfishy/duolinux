@@ -42,6 +42,7 @@ BIOS/
 !/out/README.txt
 cache/
 build/
+build-arm64/
 
 # images, archives, firmware, binaries
 *.img

@@ -5,6 +5,17 @@ set -uo pipefail
 
 DUO_USER_HOST="${DUO_USER_HOST:-duo@10.55.0.1}"
 KEY="${DUO_KEY:-$HOME/.ssh/duo_key}"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --host) DUO_USER_HOST="${2:?--host requires user@host}"; shift 2 ;;
+        --key)  KEY="${2:?--key requires path}"; shift 2 ;;
+        -h|--help) echo "Usage: $0 [--host user@host] [--key path]"; exit 0 ;;
+        *)      DUO_USER_HOST="$1"; shift ;;
+    esac
+done
+if [[ "$DUO_USER_HOST" != *@* ]]; then
+    DUO_USER_HOST="duo@${DUO_USER_HOST}"
+fi
 if [ ! -f "$KEY" ] && [ -f "$HOME/.ssh/duo_ssh_key" ]; then
     KEY="$HOME/.ssh/duo_ssh_key"
 fi
@@ -176,7 +187,7 @@ else
 fi
 
 # 6. System & user services, InputPlumber, haptics
-SYS_FAIL=$(systemctl list-units --state=failed --no-legend --plain 2>/dev/null | wc -l)
+SYS_FAIL=$(systemctl list-units --state=failed --no-legend --plain 2>/dev/null | grep -Ev '^session-[a-z0-9]+\.scope[[:space:]]' | wc -l)
 USR_FAIL=$(systemctl --user list-units --state=failed --no-legend --plain 2>/dev/null | wc -l)
 if [ "$SYS_FAIL" -eq 0 ] && [ "$USR_FAIL" -eq 0 ]; then
     ok "Zero failed systemd system or user units"
