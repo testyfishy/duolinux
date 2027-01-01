@@ -1,0 +1,1071 @@
+From 98ffa173eec14c3da183889a38c5e483311a14e8 Mon Sep 17 00:00:00 2001
+From: DuoLinux Rebase <duolinux@local>
+Date: Fri, 1 Jan 2027 15:10:38 -0700
+Subject: [PATCH 8/9] rebase: 0009-d3d11-pass-profiler-and-a610-opt.patch
+
+---
+ src/d3d11/d3d11_context.cpp         |   4 +-
+ src/d3d11/d3d11_swapchain.cpp       |   2 +
+ src/dxvk/dxvk_context.cpp           |  58 +++
+ src/dxvk/dxvk_context.h             |  12 +
+ src/dxvk/dxvk_duo_pass_profiler.cpp | 613 ++++++++++++++++++++++++++++
+ src/dxvk/dxvk_duo_pass_profiler.h   | 172 ++++++++
+ src/dxvk/meson.build                |   1 +
+ subprojects/.wraplock               |   0
+ 8 files changed, 860 insertions(+), 2 deletions(-)
+ create mode 100644 src/dxvk/dxvk_duo_pass_profiler.cpp
+ create mode 100644 src/dxvk/dxvk_duo_pass_profiler.h
+ create mode 100644 subprojects/.wraplock
+
+diff --git a/src/d3d11/d3d11_context.cpp b/src/d3d11/d3d11_context.cpp
+index 4273f30..fdae30c 100644
+--- a/src/d3d11/d3d11_context.cpp
++++ b/src/d3d11/d3d11_context.cpp
+@@ -3900,8 +3900,8 @@ namespace dxvk {
+     if (fbStale)
+       BindFramebuffer();
+ 
+-    for (uint32_t s = 0; s < uint32_t(DxbcProgramType::Count); s++) {
+-      auto stage = DxbcProgramType(s);
++    for (uint32_t s = 0; s < D3D11ShaderTypeCount; s++) {
++      auto stage = D3D11ShaderType(s);
+       auto& bindings = m_state.srv[stage];
+       for (uint32_t i = 0; i < bindings.maxCount; i++) {
+         auto* srv = bindings.views[i].ptr();
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index b87b561..e47d532 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -579,9 +579,11 @@ namespace dxvk {
+         cBackBuffer, cDstRect, cSwapImage, cSrcRect);
+ 
+       // Submit current command list and present
++      ctx->duoPassProfileEndFrame();
+       ctx->endFrame();
+       ctx->synchronizeWsi(cSync);
+       ctx->flushCommandList(nullptr, 0u);
++      ctx->duoPassProfileBeginFrame();
+ 
+       cDevice->presentImage(cPresenter, cFrameId, cLatencyFrameId,
+         cDirtyRects.size(), cDirtyRects.data());
+diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
+index 28741ea..2631518 100644
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -20,6 +20,7 @@ namespace dxvk {
+     m_execBarriers(*device, DxvkCmdBuffer::ExecBuffer),
+     m_queryManager(m_common->queryPool()),
+     m_descriptorWorker(device),
++    m_duoPassProfiler(device.ptr()),
+     m_implicitResolves(device) {
+     // Create descriptor heap or legacy pool object,
+     // depending on feature support.
+@@ -215,6 +216,12 @@ namespace dxvk {
+             || !(srcBits & VK_FORMAT_FEATURE_2_BLIT_SRC_BIT);
+     }
+ 
++    const bool profBlit = unlikely(m_duoPassProfiler.isRecording());
++    if (profBlit) {
++      auto dstExt = dstView->mipLevelExtent(0u);
++      m_duoPassProfiler.beginTransferOp(m_cmd.ptr(), DxvkDuoOpKind::BlitImage,
++        dstExt.width, dstExt.height, srcView->info().format, dstView->info().format);
++    }
+     if (useFb) {
+       this->blitImageFb(dstView, dstOffsets,
+         srcView, srcOffsets, filter);
+@@ -222,6 +229,8 @@ namespace dxvk {
+       this->blitImageHw(dstView, dstOffsets,
+         srcView, srcOffsets, filter);
+     }
++    if (profBlit)
++      m_duoPassProfiler.endTransferOp(m_cmd.ptr());
+   }
+ 
+ 
+@@ -528,6 +537,11 @@ namespace dxvk {
+             && (srcImage != dstImage);
+     }
+ 
++    const bool profCopy = unlikely(m_duoPassProfiler.isRecording());
++    if (profCopy) {
++      m_duoPassProfiler.beginTransferOp(m_cmd.ptr(), DxvkDuoOpKind::CopyImage,
++        extent.width, extent.height, srcImage->info().format, dstImage->info().format);
++    }
+     if (!useFb) {
+       this->copyImageHw(
+         dstImage, dstSubresource, dstOffset,
+@@ -539,6 +553,8 @@ namespace dxvk {
+         srcImage, srcSubresource, srcOffset,
+         extent);
+     }
++    if (profCopy)
++      m_duoPassProfiler.endTransferOp(m_cmd.ptr());
+ 
+     if (dstImage->info().sampleCount > VK_SAMPLE_COUNT_1_BIT)
+       m_implicitResolves.invalidate(*dstImage, vk::makeSubresourceRange(dstSubresource));
+@@ -826,8 +842,16 @@ namespace dxvk {
+       m_queryManager.beginQueries(m_cmd,
+         VK_QUERY_TYPE_PIPELINE_STATISTICS);
+       
++      const bool profCs = unlikely(m_duoPassProfiler.isRecording());
++      if (profCs) {
++        std::string csTag = m_state.cp.shaders.cs ? m_state.cp.shaders.cs->debugName() : "";
++        m_duoPassProfiler.beginTransferOp(m_cmd.ptr(), DxvkDuoOpKind::Compute,
++          x, y, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, csTag.c_str());
++      }
+       m_cmd->cmdDispatch(DxvkCmdBuffer::ExecBuffer, x, y, z);
+       m_cmd->addStatCtr(DxvkStatCounter::CmdDispatchCalls, 1u);
++      if (profCs)
++        m_duoPassProfiler.endTransferOp(m_cmd.ptr());
+ 
+       m_queryManager.endQueries(m_cmd,
+         VK_QUERY_TYPE_PIPELINE_STATISTICS);
+@@ -915,6 +939,8 @@ namespace dxvk {
+           uint32_t          counterDivisor,
+           uint32_t          counterBias) {
+     if (this->commitGraphicsState<false, true>()) {
++      if (unlikely(m_duoPassProfiler.isRecording()))
++        m_duoPassProfiler.recordDraw(m_state.gp, 1u, 0ull, 1ull);
+       auto argInfo = m_state.id.cntBuffer.getSliceInfo();
+ 
+       m_cmd->cmdDrawIndirectVertexCount(1, 0,
+@@ -1574,6 +1600,18 @@ namespace dxvk {
+           uint32_t                  count,
+     const T*                        draws) {
+     if (this->commitGraphicsState<Indexed, false>()) {
++      if (unlikely(m_duoPassProfiler.isRecording())) {
++        uint64_t verts = 0ull, insts = 0ull;
++        for (uint32_t di = 0; di < count; di++) {
++          uint64_t ic = draws[di].instanceCount;
++          insts += ic;
++          if constexpr (Indexed)
++            verts += uint64_t(draws[di].indexCount) * ic;
++          else
++            verts += uint64_t(draws[di].vertexCount) * ic;
++        }
++        m_duoPassProfiler.recordDraw(m_state.gp, count, verts, insts);
++      }
+       if (count == 1u) {
+         // Most common case, just emit a single draw
+         if constexpr (Indexed) {
+@@ -1705,6 +1743,8 @@ namespace dxvk {
+       return;
+ 
+     if (this->commitGraphicsState<Indexed, true>()) {
++      if (unlikely(m_duoPassProfiler.isRecording()))
++        m_duoPassProfiler.recordDraw(m_state.gp, count, 0ull, count);
+       if (likely(count == 1u || !unroll || !needsDrawBarriers())) {
+         if (Indexed) {
+           m_cmd->cmdDrawIndexedIndirect(argInfo.buffer,
+@@ -1774,6 +1814,8 @@ namespace dxvk {
+       return;
+ 
+     if (this->commitGraphicsState<Indexed, true>()) {
++      if (unlikely(m_duoPassProfiler.isRecording()))
++        m_duoPassProfiler.recordDraw(m_state.gp, 1u, 0ull, 1ull);
+       if (Indexed) {
+         m_cmd->cmdDrawIndexedIndirectCount(
+           argInfo.buffer, argInfo.offset + offset,
+@@ -1910,6 +1952,11 @@ namespace dxvk {
+ 
+     this->endCurrentPass(true);
+ 
++    const bool profRes = unlikely(m_duoPassProfiler.isRecording());
++    if (profRes) {
++      m_duoPassProfiler.beginTransferOp(m_cmd.ptr(), DxvkDuoOpKind::ResolveImage,
++        region.extent.width, region.extent.height, srcImage->info().format, dstImage->info().format);
++    }
+     if (unlikely(useHw)) {
+       // Only used as a fallback if we can't use the images any other way,
+       // format and resolve mode might not match what the app requests.
+@@ -1923,6 +1970,8 @@ namespace dxvk {
+       this->resolveImageRp(dstImage, srcImage,
+         region, format, mode, stencilMode, true);
+     }
++    if (profRes)
++      m_duoPassProfiler.endTransferOp(m_cmd.ptr());
+   }
+ 
+ 
+@@ -6147,6 +6196,7 @@ namespace dxvk {
+         DxvkContextFlag::GpDirtyDepthTest,
+         DxvkContextFlag::GpDirtySpecDataBlock);
+ 
++      const bool wasSuspended = m_flags.test(DxvkContextFlag::GpRenderPassSuspended);
+       m_flags.clr(
+         DxvkContextFlag::GpRenderPassSuspended,
+         DxvkContextFlag::GpIndependentSets);
+@@ -6154,6 +6204,11 @@ namespace dxvk {
+       if (unlikely(m_features.test(DxvkContextFeature::DebugUtils)))
+         beginRenderPassDebugRegion();
+ 
++      if (unlikely(m_duoPassProfiler.isRecording())) {
++        m_duoPassProfiler.beginRenderPass(m_cmd.ptr(),
++          m_state.om.framebufferInfo, m_state.om.renderPassOps, wasSuspended);
++      }
++
+       this->renderPassBindFramebuffer(
+         m_state.om.framebufferInfo,
+         m_state.om.renderPassOps);
+@@ -6195,6 +6250,9 @@ namespace dxvk {
+ 
+       this->renderPassUnbindFramebuffer();
+ 
++      if (unlikely(m_duoPassProfiler.isRecording()))
++        m_duoPassProfiler.endRenderPass(m_cmd.ptr(), suspend);
++
+       if (suspend)
+         m_flags.set(DxvkContextFlag::GpRenderPassSuspended);
+ 
+diff --git a/src/dxvk/dxvk_context.h b/src/dxvk/dxvk_context.h
+index df247b9..36456d3 100644
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -6,6 +6,7 @@
+ #include "dxvk_context_state.h"
+ #include "dxvk_descriptor_heap.h"
+ #include "dxvk_descriptor_worker.h"
++#include "dxvk_duo_pass_profiler.h"
+ #include "dxvk_implicit_resolve.h"
+ #include "dxvk_objects.h"
+ #include "dxvk_queue.h"
+@@ -1226,6 +1227,16 @@ namespace dxvk {
+      */
+     void writeTimestamp(
+       const Rc<DxvkQuery>&      query);
++
++    void duoPassProfileEndFrame() {
++      if (unlikely(m_duoPassProfiler.isRecording()))
++        m_duoPassProfiler.onFrameEnd(m_cmd.ptr());
++    }
++
++    void duoPassProfileBeginFrame() {
++      if (unlikely(m_duoPassProfiler.isEnabled()))
++        m_duoPassProfiler.onFrameBegin(m_cmd.ptr());
++    }
+     
+     /**
+      * \brief Queues a signal
+@@ -1378,6 +1389,7 @@ namespace dxvk {
+     std::vector<Rc<DxvkImage>> m_nonDefaultLayoutImages;
+ 
+     DxvkDescriptorCopyWorker m_descriptorWorker;
++    DxvkDuoPassProfiler      m_duoPassProfiler;
+ 
+     DxvkImplicitResolveTracker  m_implicitResolves;
+ 
+diff --git a/src/dxvk/dxvk_duo_pass_profiler.cpp b/src/dxvk/dxvk_duo_pass_profiler.cpp
+new file mode 100644
+index 0000000..9a9f0ce
+--- /dev/null
++++ b/src/dxvk/dxvk_duo_pass_profiler.cpp
+@@ -0,0 +1,613 @@
++#include <algorithm>
++#include <cstdio>
++#include <cstring>
++
++#ifdef _WIN32
++#include <windows.h>
++#else
++#include <unistd.h>
++#endif
++
++#include "../util/log/log.h"
++#include "../util/util_env.h"
++#include "../util/util_string.h"
++
++#include "dxvk_cmdlist.h"
++#include "dxvk_context_state.h"
++#include "dxvk_device.h"
++#include "dxvk_duo_pass_profiler.h"
++#include "dxvk_framebuffer.h"
++#include "dxvk_renderpass.h"
++#include "dxvk_shader.h"
++
++namespace dxvk {
++
++  static bool DuoPassProfileBoolEnv(const char* name) {
++    std::string v = env::getEnvVar(name);
++    return v == "1" || v == "on" || v == "true" || v == "TRUE";
++  }
++
++  static int DuoPassProfileIntEnv(const char* name, int defaultVal) {
++    std::string v = env::getEnvVar(name);
++    if (v.empty())
++      return defaultVal;
++    try {
++      return std::stoi(v);
++    } catch (...) {}
++    return defaultVal;
++  }
++
++  static const char* DuoShortVkFormat(VkFormat fmt) {
++    switch (fmt) {
++      case VK_FORMAT_UNDEFINED:                  return "NONE";
++      case VK_FORMAT_R8_UNORM:                   return "R8";
++      case VK_FORMAT_R8G8_UNORM:                 return "RG8";
++      case VK_FORMAT_R8G8B8A8_UNORM:             return "RGBA8";
++      case VK_FORMAT_R8G8B8A8_SRGB:              return "RGBA8s";
++      case VK_FORMAT_B8G8R8A8_UNORM:             return "BGRA8";
++      case VK_FORMAT_B8G8R8A8_SRGB:              return "BGRA8s";
++      case VK_FORMAT_A2B10G10R10_UNORM_PACK32:   return "RGB10A2";
++      case VK_FORMAT_B10G11R11_UFLOAT_PACK32:    return "B10G11R11F";
++      case VK_FORMAT_R16_SFLOAT:                 return "R16F";
++      case VK_FORMAT_R16G16_SFLOAT:              return "RG16F";
++      case VK_FORMAT_R16G16B16A16_SFLOAT:        return "RGBA16F";
++      case VK_FORMAT_R16G16B16A16_UNORM:         return "RGBA16";
++      case VK_FORMAT_R32_SFLOAT:                 return "R32F";
++      case VK_FORMAT_R32G32_SFLOAT:              return "RG32F";
++      case VK_FORMAT_R32G32B32A32_SFLOAT:        return "RGBA32F";
++      case VK_FORMAT_D16_UNORM:                  return "D16";
++      case VK_FORMAT_X8_D24_UNORM_PACK32:        return "X8D24";
++      case VK_FORMAT_D24_UNORM_S8_UINT:          return "D24S8";
++      case VK_FORMAT_D32_SFLOAT:                 return "D32F";
++      case VK_FORMAT_D32_SFLOAT_S8_UINT:         return "D32FS8";
++      default:                                   return nullptr;
++    }
++  }
++
++  static void DuoFormatName(VkFormat fmt, uint32_t numColor, char* buf, size_t bufSz) {
++    const char* name = DuoShortVkFormat(fmt);
++    if (name != nullptr) {
++      if (numColor > 1u)
++        std::snprintf(buf, bufSz, "%s+%u", name, numColor - 1u);
++      else
++        std::snprintf(buf, bufSz, "%s", name);
++    } else {
++      if (numColor > 1u)
++        std::snprintf(buf, bufSz, "F%u+%u", unsigned(fmt), numColor - 1u);
++      else
++        std::snprintf(buf, bufSz, "F%u", unsigned(fmt));
++    }
++  }
++
++
++  DxvkDuoPassProfiler::DxvkDuoPassProfiler(DxvkDevice* device)
++  : m_device(device) {
++    if (!DuoPassProfileBoolEnv("DUO_DXVK_PASS_PROFILE"))
++      return;
++
++    m_timestampPeriodNs = double(m_device->properties().core.properties.limits.timestampPeriod);
++    if (m_timestampPeriodNs <= 0.0) {
++      Logger::warn("DXVK PassProfiler: GPU timestampPeriod is 0; disabling pass profiler.");
++      return;
++    }
++
++    int intervalVal = DuoPassProfileIntEnv("DUO_DXVK_PASS_PROFILE_INTERVAL", 300);
++    m_interval = intervalVal <= 0 ? 0u : uint32_t(std::clamp(intervalVal, 10, 100000));
++
++    m_logPath = env::getEnvVar("DUO_DXVK_PASS_PROFILE_LOG");
++    if (m_logPath.empty()) {
++#ifdef _WIN32
++      m_logPath = "Z:/tmp/dxvk_pass_profile.log";
++#else
++      m_logPath = "/tmp/dxvk_pass_profile.log";
++#endif
++    }
++
++    m_enabled = true;
++    Logger::info(str::format(
++      "DXVK PassProfiler: enabled (interval=", m_interval,
++      ", timestampPeriod=", m_timestampPeriodNs, " ns, log=", m_logPath, ")"));
++  }
++
++
++  DxvkDuoPassProfiler::~DxvkDuoPassProfiler() {
++    if (!m_device)
++      return;
++    auto vk = m_device->vkd();
++    for (auto& slot : m_slots) {
++      if (slot.pool != VK_NULL_HANDLE) {
++        vk->vkDestroyQueryPool(vk->device(), slot.pool, nullptr);
++        slot.pool = VK_NULL_HANDLE;
++      }
++    }
++  }
++
++
++  bool DxvkDuoPassProfiler::ensurePoolsInitialized() {
++    auto vk = m_device->vkd();
++    for (auto& slot : m_slots) {
++      if (slot.pool != VK_NULL_HANDLE)
++        continue;
++      VkQueryPoolCreateInfo info = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
++      info.queryType = VK_QUERY_TYPE_TIMESTAMP;
++      info.queryCount = kMaxQueries;
++      if (vk->vkCreateQueryPool(vk->device(), &info, nullptr, &slot.pool) != VK_SUCCESS) {
++        Logger::err("DXVK PassProfiler: failed to create timestamp VkQueryPool; disabling.");
++        m_enabled = false;
++        return false;
++      }
++    }
++    return true;
++  }
++
++
++  bool DxvkDuoPassProfiler::checkAndConsumeTriggerFile() const {
++#ifdef _WIN32
++    static constexpr const char* kTriggers[2] = {
++      "Z:/tmp/dxvk_profile_now",
++      "/tmp/dxvk_profile_now"
++    };
++    for (const char* p : kTriggers) {
++      DWORD attr = GetFileAttributesA(p);
++      if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
++        DeleteFileA(p);
++        return true;
++      }
++    }
++    return false;
++#else
++    if (access("/tmp/dxvk_profile_now", F_OK) == 0) {
++      unlink("/tmp/dxvk_profile_now");
++      return true;
++    }
++    return false;
++#endif
++  }
++
++
++  uint32_t DxvkDuoPassProfiler::allocQuery(CaptureSlot& slot) {
++    if (slot.usedQueries >= kMaxQueries) {
++      slot.overflowed = true;
++      return kInvalidQuery;
++    }
++    return slot.usedQueries++;
++  }
++
++
++  void DxvkDuoPassProfiler::onFrameEnd(DxvkCommandList* cmd) {
++    if (likely(!m_recording))
++      return;
++
++    CaptureSlot& slot = m_slots[m_activeSlot];
++    if (m_inPass && cmd)
++      endRenderPass(cmd, true);
++    if (m_inOp && cmd)
++      endTransferOp(cmd);
++
++    if (cmd && slot.pool != VK_NULL_HANDLE) {
++      slot.frameEndQuery = allocQuery(slot);
++      if (slot.frameEndQuery != kInvalidQuery) {
++        cmd->cmdWriteTimestamp(DxvkCmdBuffer::ExecBuffer,
++          VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, slot.pool, slot.frameEndQuery);
++      }
++    }
++
++    const auto now = std::chrono::steady_clock::now();
++    slot.wallMs = double(std::chrono::duration_cast<std::chrono::microseconds>(now - slot.startTime).count()) / 1000.0;
++    slot.endStats = m_device->getStatCounters();
++    slot.submitFrame = m_frameIndex;
++    slot.state = SlotState::Submitted;
++
++    m_recording = false;
++    m_activeSlot = -1;
++    m_inPass = false;
++    m_inOp = false;
++  }
++
++
++  void DxvkDuoPassProfiler::onFrameBegin(DxvkCommandList* cmd) {
++    if (likely(!m_enabled))
++      return;
++
++    m_frameIndex += 1ull;
++    pollSubmittedSlots();
++
++    if (!cmd)
++      return;
++
++    bool shouldCapture = false;
++    if (m_interval > 0u && (m_frameIndex % uint64_t(m_interval)) == 0ull)
++      shouldCapture = true;
++    if (!shouldCapture && checkAndConsumeTriggerFile())
++      shouldCapture = true;
++
++    if (!shouldCapture)
++      return;
++
++    if (!ensurePoolsInitialized())
++      return;
++
++    int32_t idleIdx = -1;
++    for (uint32_t i = 0; i < kSlotCount; i++) {
++      if (m_slots[i].state == SlotState::Idle) {
++        idleIdx = int32_t(i);
++        break;
++      }
++    }
++
++    if (idleIdx < 0)
++      return;
++
++    CaptureSlot& slot = m_slots[idleIdx];
++    slot.state = SlotState::Recording;
++    slot.frameIndex = m_frameIndex;
++    slot.usedQueries = 0u;
++    slot.overflowed = false;
++    slot.frameStartQuery = kInvalidQuery;
++    slot.frameEndQuery = kInvalidQuery;
++    slot.wallMs = 0.0;
++    slot.startTime = std::chrono::steady_clock::now();
++    slot.startStats = m_device->getStatCounters();
++    slot.passes.clear();
++    slot.ops.clear();
++    slot.passes.reserve(96);
++    slot.ops.reserve(64);
++
++    cmd->cmdResetQueryPool(DxvkCmdBuffer::ExecBuffer, slot.pool, 0u, kMaxQueries);
++
++    slot.frameStartQuery = allocQuery(slot);
++    if (slot.frameStartQuery != kInvalidQuery) {
++      cmd->cmdWriteTimestamp(DxvkCmdBuffer::ExecBuffer,
++        VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, slot.pool, slot.frameStartQuery);
++    }
++
++    m_activeSlot = idleIdx;
++    m_recording = true;
++    m_inPass = false;
++    m_inOp = false;
++  }
++
++
++  void DxvkDuoPassProfiler::beginRenderPass(
++          DxvkCommandList*      cmd,
++    const DxvkFramebufferInfo&  fbInfo,
++    const DxvkRenderPassOps&    ops,
++          bool                  wasSuspended) {
++    if (likely(!m_recording) || !cmd)
++      return;
++
++    CaptureSlot& slot = m_slots[m_activeSlot];
++    PassRecord rec = { };
++    rec.passIdx = uint32_t(slot.passes.size());
++    rec.width = fbInfo.size().width;
++    rec.height = fbInfo.size().height;
++    rec.samples = std::max(1u, uint32_t(fbInfo.getSampleCount()));
++    rec.wasSuspended = wasSuspended;
++
++    for (uint32_t i = 0; i < MaxNumRenderTargets; i++) {
++      const auto& ct = fbInfo.getColorTarget(i);
++      if (ct.view != nullptr) {
++        if (rec.numColor == 0u)
++          rec.colorFmt0 = ct.view->info().format;
++        rec.numColor += 1u;
++        if (ops.colorOps[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR)
++          rec.colorCleared = true;
++        else if (ops.colorOps[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD)
++          rec.colorLoaded = true;
++      }
++    }
++
++    const auto& dt = fbInfo.getDepthTarget();
++    if (dt.view != nullptr)
++      rec.depthFmt = dt.view->info().format;
++
++    rec.startQuery = allocQuery(slot);
++    if (rec.startQuery != kInvalidQuery) {
++      cmd->cmdWriteTimestamp(DxvkCmdBuffer::ExecBuffer,
++        VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, slot.pool, rec.startQuery);
++    }
++
++    slot.passes.push_back(rec);
++    m_inPass = true;
++  }
++
++
++  void DxvkDuoPassProfiler::endRenderPass(DxvkCommandList* cmd, bool suspend) {
++    if (likely(!m_recording || !m_inPass) || !cmd)
++      return;
++
++    CaptureSlot& slot = m_slots[m_activeSlot];
++    if (!slot.passes.empty()) {
++      PassRecord& rec = slot.passes.back();
++      rec.endedSuspended = suspend;
++      rec.endQuery = allocQuery(slot);
++      if (rec.endQuery != kInvalidQuery) {
++        cmd->cmdWriteTimestamp(DxvkCmdBuffer::ExecBuffer,
++          VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, slot.pool, rec.endQuery);
++      }
++    }
++    m_inPass = false;
++  }
++
++
++  void DxvkDuoPassProfiler::recordDraw(
++    const DxvkGraphicsPipelineState& gpState,
++          uint32_t                   drawCount,
++          uint64_t                   vertCount,
++          uint64_t                   instCount) {
++    if (likely(!m_recording || !m_inPass))
++      return;
++
++    CaptureSlot& slot = m_slots[m_activeSlot];
++    if (slot.passes.empty())
++      return;
++
++    PassRecord& rec = slot.passes.back();
++    rec.draws += drawCount;
++    rec.verts += vertCount;
++    rec.insts += instCount;
++
++    bool blended = false;
++    for (uint32_t i = 0; i < MaxNumRenderTargets; i++) {
++      if (gpState.state.rt.getColorFormat(i) != VK_FORMAT_UNDEFINED &&
++          gpState.state.omBlend[i].blendEnable()) {
++        blended = true;
++        break;
++      }
++    }
++    if (blended)
++      rec.blendDraws += drawCount;
++
++    if (gpState.shaders.fs != nullptr) {
++      const uint64_t h = uint64_t(gpState.shaders.fs->getCookie());
++      bool found = false;
++      for (uint32_t i = 0; i < rec.psSlotCount; i++) {
++        if (rec.psSlots[i].hash == h) {
++          rec.psSlots[i].draws += drawCount;
++          found = true;
++          break;
++        }
++      }
++      if (!found && rec.psSlotCount < kMaxPsSlots) {
++        PsCount& ps = rec.psSlots[rec.psSlotCount++];
++        ps.hash = h;
++        ps.draws = drawCount;
++        std::string keyStr = gpState.shaders.fs->debugName();
++        std::snprintf(ps.tag, sizeof(ps.tag), "%.19s", keyStr.c_str());
++      }
++    }
++  }
++
++
++  void DxvkDuoPassProfiler::beginTransferOp(
++          DxvkCommandList*      cmd,
++          DxvkDuoOpKind         kind,
++          uint32_t              width,
++          uint32_t              height,
++          VkFormat              srcFmt,
++          VkFormat              dstFmt,
++    const char*                 shaderTag) {
++    if (likely(!m_recording) || !cmd || m_inPass || m_inOp)
++      return;
++
++    CaptureSlot& slot = m_slots[m_activeSlot];
++    OpRecord op = { };
++    op.kind = kind;
++    op.width = width;
++    op.height = height;
++    op.srcFmt = srcFmt;
++    op.dstFmt = dstFmt;
++    if (shaderTag != nullptr)
++      std::snprintf(op.tag, sizeof(op.tag), "%.19s", shaderTag);
++
++    op.startQuery = allocQuery(slot);
++    if (op.startQuery != kInvalidQuery) {
++      cmd->cmdWriteTimestamp(DxvkCmdBuffer::ExecBuffer,
++        VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, slot.pool, op.startQuery);
++    }
++
++    slot.ops.push_back(op);
++    m_inOp = true;
++  }
++
++
++  void DxvkDuoPassProfiler::endTransferOp(DxvkCommandList* cmd) {
++    if (likely(!m_recording || !m_inOp) || !cmd)
++      return;
++
++    CaptureSlot& slot = m_slots[m_activeSlot];
++    if (!slot.ops.empty()) {
++      OpRecord& op = slot.ops.back();
++      op.endQuery = allocQuery(slot);
++      if (op.endQuery != kInvalidQuery) {
++        cmd->cmdWriteTimestamp(DxvkCmdBuffer::ExecBuffer,
++          VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, slot.pool, op.endQuery);
++      }
++    }
++    m_inOp = false;
++  }
++
++
++  void DxvkDuoPassProfiler::pollSubmittedSlots() {
++    auto vk = m_device->vkd();
++    for (auto& slot : m_slots) {
++      if (slot.state != SlotState::Submitted)
++        continue;
++      if (slot.usedQueries == 0u || slot.pool == VK_NULL_HANDLE) {
++        slot.state = SlotState::Idle;
++        continue;
++      }
++
++      std::vector<uint64_t> ts(slot.usedQueries, 0ull);
++      VkResult vr = vk->vkGetQueryPoolResults(
++        vk->device(), slot.pool, 0u, slot.usedQueries,
++        ts.size() * sizeof(uint64_t), ts.data(),
++        sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
++
++      if (vr == VK_SUCCESS) {
++        dumpSlot(slot, ts);
++        slot.state = SlotState::Idle;
++      } else if (vr != VK_NOT_READY || (m_frameIndex > slot.submitFrame + 30ull)) {
++        Logger::warn(str::format("DXVK PassProfiler: dropping frame ", slot.frameIndex,
++          " query readback (vr=", int(vr), ", age=", m_frameIndex - slot.submitFrame, ")"));
++        slot.state = SlotState::Idle;
++      }
++    }
++  }
++
++
++  void DxvkDuoPassProfiler::dumpSlot(const CaptureSlot& slot, const std::vector<uint64_t>& ts) {
++    auto deltaUs = [&](uint32_t q0, uint32_t q1) -> double {
++      if (q0 >= ts.size() || q1 >= ts.size())
++        return 0.0;
++      uint64_t t0 = ts[q0];
++      uint64_t t1 = ts[q1];
++      if (t1 < t0)
++        return 0.0;
++      return double(t1 - t0) * m_timestampPeriodNs / 1000.0;
++    };
++
++    const double frameGpuUs = deltaUs(slot.frameStartQuery, slot.frameEndQuery);
++
++    double passesSumUs = 0.0;
++    uint32_t totalDraws = 0u;
++    uint32_t totalBlendDraws = 0u;
++    std::vector<double> passUs(slot.passes.size(), 0.0);
++
++    for (size_t i = 0; i < slot.passes.size(); i++) {
++      passUs[i] = deltaUs(slot.passes[i].startQuery, slot.passes[i].endQuery);
++      passesSumUs += passUs[i];
++      totalDraws += slot.passes[i].draws;
++      totalBlendDraws += slot.passes[i].blendDraws;
++    }
++
++    double copyUs = 0.0, blitUs = 0.0, resolveUs = 0.0, computeUs = 0.0;
++    uint32_t copyCnt = 0u, blitCnt = 0u, resolveCnt = 0u, computeCnt = 0u;
++    for (const auto& op : slot.ops) {
++      double us = deltaUs(op.startQuery, op.endQuery);
++      switch (op.kind) {
++        case DxvkDuoOpKind::CopyImage:    copyUs += us;    copyCnt++;    break;
++        case DxvkDuoOpKind::BlitImage:    blitUs += us;    blitCnt++;    break;
++        case DxvkDuoOpKind::ResolveImage: resolveUs += us; resolveCnt++; break;
++        case DxvkDuoOpKind::Compute:      computeUs += us; computeCnt++; break;
++      }
++    }
++
++    const uint64_t barriers = slot.endStats.getCtr(DxvkStatCounter::CmdBarrierCount)
++                            - slot.startStats.getCtr(DxvkStatCounter::CmdBarrierCount);
++    const double denomUs = std::max(1.0, frameGpuUs > 1.0 ? frameGpuUs : passesSumUs);
++    const double accountedUs = passesSumUs + copyUs + blitUs + resolveUs + computeUs;
++    const double unattrUs = frameGpuUs > accountedUs ? (frameGpuUs - accountedUs) : 0.0;
++
++    FILE* fp = std::fopen(m_logPath.c_str(), "a");
++    if (!fp) {
++      Logger::warn(str::format("DXVK PassProfiler: failed to open ", m_logPath));
++      return;
++    }
++
++    std::fprintf(fp,
++      "\n=== DXVK PASS PROFILE frame=%llu wall_ms=%.2f gpu_frame_us=%.1f passes_us=%.1f "
++      "copy_us=%.1f(%u) blit_us=%.1f(%u) resolve_us=%.1f(%u) compute_us=%.1f(%u) "
++      "unattr_us=%.1f passes=%zu draws=%u blend_draws=%u barriers=%llu%s ===\n",
++      (unsigned long long)slot.frameIndex, slot.wallMs, frameGpuUs, passesSumUs,
++      copyUs, copyCnt, blitUs, blitCnt, resolveUs, resolveCnt, computeUs, computeCnt,
++      unattrUs, slot.passes.size(), totalDraws, totalBlendDraws,
++      (unsigned long long)barriers, slot.overflowed ? " [OVERFLOW]" : "");
++
++    std::fprintf(fp,
++      "Pass# | WxH          | ColorFmt        | DepthFmt | Draws | Blend | Verts/Insts        | GPU_us   | %%Frame | Flags | TopPS_Hash\n");
++
++    auto printPassRow = [&](size_t idx) {
++      const PassRecord& r = slot.passes[idx];
++      char whBuf[24];
++      if (r.samples > 1u)
++        std::snprintf(whBuf, sizeof(whBuf), "%ux%u(%ux)", r.width, r.height, r.samples);
++      else
++        std::snprintf(whBuf, sizeof(whBuf), "%ux%u", r.width, r.height);
++
++      char cFmtBuf[24];
++      DuoFormatName(r.colorFmt0, r.numColor, cFmtBuf, sizeof(cFmtBuf));
++      char dFmtBuf[16];
++      DuoFormatName(r.depthFmt, 1u, dFmtBuf, sizeof(dFmtBuf));
++
++      char viBuf[32];
++      std::snprintf(viBuf, sizeof(viBuf), "%llu/%llu",
++        (unsigned long long)r.verts, (unsigned long long)r.insts);
++
++      char flagsBuf[8];
++      int fi = 0;
++      if (r.colorCleared)   flagsBuf[fi++] = 'C';
++      if (r.colorLoaded)    flagsBuf[fi++] = 'L';
++      if (r.wasSuspended)   flagsBuf[fi++] = 'R';
++      if (r.endedSuspended) flagsBuf[fi++] = 'S';
++      if (fi == 0)          flagsBuf[fi++] = '-';
++      flagsBuf[fi] = '\0';
++
++      const char* topPs = "-";
++      uint32_t topPsDraws = 0u;
++      for (uint32_t k = 0; k < r.psSlotCount; k++) {
++        if (r.psSlots[k].draws > topPsDraws) {
++          topPsDraws = r.psSlots[k].draws;
++          topPs = r.psSlots[k].tag;
++        }
++      }
++
++      std::fprintf(fp,
++        "%5u | %-12s | %-15s | %-8s | %5u | %5u | %-18s | %8.1f | %5.1f%% | %-5s | %s(%u)\n",
++        r.passIdx, whBuf, cFmtBuf, dFmtBuf,
++        r.draws, r.blendDraws, viBuf,
++        passUs[idx], 100.0 * passUs[idx] / denomUs,
++        flagsBuf, topPs, topPsDraws);
++    };
++
++    for (size_t i = 0; i < slot.passes.size(); i++)
++      printPassRow(i);
++
++    // Top-15 ranked summary by GPU_us
++    std::vector<size_t> order(slot.passes.size());
++    for (size_t i = 0; i < order.size(); i++)
++      order[i] = i;
++    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
++      return passUs[a] > passUs[b];
++    });
++
++    const size_t topN = std::min<size_t>(15u, order.size());
++    std::fprintf(fp, "--- TOP %zu PASSES BY GPU_us (frame=%llu) ---\n",
++      topN, (unsigned long long)slot.frameIndex);
++    for (size_t i = 0; i < topN; i++)
++      printPassRow(order[i]);
++
++    // Significant transfer/compute ops (>= 20 us)
++    bool printedOpHeader = false;
++    for (size_t i = 0; i < slot.ops.size(); i++) {
++      const auto& op = slot.ops[i];
++      double us = deltaUs(op.startQuery, op.endQuery);
++      if (us < 20.0)
++        continue;
++      if (!printedOpHeader) {
++        std::fprintf(fp, "--- SIGNIFICANT TRANSFERS/COMPUTE (>=20 us) ---\n");
++        printedOpHeader = true;
++      }
++      const char* kindStr = "COPY";
++      if (op.kind == DxvkDuoOpKind::BlitImage)    kindStr = "BLIT";
++      if (op.kind == DxvkDuoOpKind::ResolveImage) kindStr = "RESOLVE";
++      if (op.kind == DxvkDuoOpKind::Compute)      kindStr = "COMPUTE";
++      char sFmt[16], dFmt[16];
++      DuoFormatName(op.srcFmt, 1u, sFmt, sizeof(sFmt));
++      DuoFormatName(op.dstFmt, 1u, dFmt, sizeof(dFmt));
++      std::fprintf(fp, "  %-7s %ux%u %s->%s %s : %.1f us (%.1f%%)\n",
++        kindStr, op.width, op.height, sFmt, dFmt,
++        op.tag[0] ? op.tag : "-", us, 100.0 * us / denomUs);
++    }
++
++    std::fflush(fp);
++    std::fclose(fp);
++
++    Logger::info(str::format(
++      "DXVK PassProfiler: dumped frame ", slot.frameIndex,
++      " (gpu=", frameGpuUs, " us, passes=", slot.passes.size(),
++      ", draws=", totalDraws, ", blend=", totalBlendDraws,
++      ", barriers=", barriers, ") -> ", m_logPath));
++  }
++
++}
+diff --git a/src/dxvk/dxvk_duo_pass_profiler.h b/src/dxvk/dxvk_duo_pass_profiler.h
+new file mode 100644
+index 0000000..01bcd48
+--- /dev/null
++++ b/src/dxvk/dxvk_duo_pass_profiler.h
+@@ -0,0 +1,172 @@
++#pragma once
++
++#include <array>
++#include <chrono>
++#include <cstdint>
++#include <string>
++#include <vector>
++
++#include "dxvk_include.h"
++#include "dxvk_stats.h"
++
++namespace dxvk {
++
++  class DxvkCommandList;
++  class DxvkDevice;
++  class DxvkFramebufferInfo;
++  struct DxvkGraphicsPipelineStateInfo;
++  struct DxvkRenderPassOps;
++  struct DxvkGraphicsPipelineState;
++
++  enum class DxvkDuoOpKind : uint8_t {
++    CopyImage    = 0,
++    BlitImage    = 1,
++    ResolveImage = 2,
++    Compute      = 3,
++  };
++
++  /**
++   * \brief Zero-overhead opt-in per-render-pass Vulkan GPU timestamp profiler
++   *
++   * Activated ONLY when DUO_DXVK_PASS_PROFILE=1. Samples frames every
++   * DUO_DXVK_PASS_PROFILE_INTERVAL frames (default 300) or on-demand via
++   * trigger file /tmp/dxvk_profile_now (Z:\tmp\dxvk_profile_now under Wine),
++   * writing a ranked pass table + transfer/barrier breakdown to
++   * /tmp/dxvk_pass_profile.log (or DUO_DXVK_PASS_PROFILE_LOG).
++   */
++  class DxvkDuoPassProfiler {
++
++  public:
++
++    explicit DxvkDuoPassProfiler(DxvkDevice* device);
++    ~DxvkDuoPassProfiler();
++
++    bool isEnabled() const {
++      return m_enabled;
++    }
++
++    bool isRecording() const {
++      return m_recording;
++    }
++
++    void onFrameEnd(DxvkCommandList* cmd);
++    void onFrameBegin(DxvkCommandList* cmd);
++
++    void beginRenderPass(
++            DxvkCommandList*      cmd,
++      const DxvkFramebufferInfo&  fbInfo,
++      const DxvkRenderPassOps&    ops,
++            bool                  wasSuspended);
++
++    void endRenderPass(
++            DxvkCommandList*      cmd,
++            bool                  suspend);
++
++    void recordDraw(
++      const DxvkGraphicsPipelineState& gpState,
++            uint32_t                   drawCount,
++            uint64_t                   vertCount,
++            uint64_t                   instCount);
++
++    void beginTransferOp(
++            DxvkCommandList*      cmd,
++            DxvkDuoOpKind         kind,
++            uint32_t              width,
++            uint32_t              height,
++            VkFormat              srcFmt,
++            VkFormat              dstFmt,
++      const char*                 shaderTag = nullptr);
++
++    void endTransferOp(DxvkCommandList* cmd);
++
++  private:
++
++    static constexpr uint32_t kMaxQueries = 2048u;
++    static constexpr uint32_t kSlotCount  = 2u;
++    static constexpr uint32_t kInvalidQuery = 0xffffffffu;
++    static constexpr uint32_t kMaxPsSlots = 12u;
++
++    struct PsCount {
++      uint64_t hash = 0ull;
++      uint32_t draws = 0u;
++      char     tag[20] = { };
++    };
++
++    struct PassRecord {
++      uint32_t passIdx = 0u;
++      uint32_t width = 0u;
++      uint32_t height = 0u;
++      uint32_t samples = 1u;
++      uint32_t numColor = 0u;
++      VkFormat colorFmt0 = VK_FORMAT_UNDEFINED;
++      VkFormat depthFmt = VK_FORMAT_UNDEFINED;
++      bool     colorCleared = false;
++      bool     colorLoaded = false;
++      bool     wasSuspended = false;
++      bool     endedSuspended = false;
++      uint32_t draws = 0u;
++      uint32_t blendDraws = 0u;
++      uint64_t verts = 0ull;
++      uint64_t insts = 0ull;
++      uint32_t startQuery = kInvalidQuery;
++      uint32_t endQuery = kInvalidQuery;
++      uint32_t psSlotCount = 0u;
++      std::array<PsCount, kMaxPsSlots> psSlots = { };
++    };
++
++    struct OpRecord {
++      DxvkDuoOpKind kind = DxvkDuoOpKind::CopyImage;
++      uint32_t      width = 0u;
++      uint32_t      height = 0u;
++      VkFormat      srcFmt = VK_FORMAT_UNDEFINED;
++      VkFormat      dstFmt = VK_FORMAT_UNDEFINED;
++      char          tag[20] = { };
++      uint32_t      startQuery = kInvalidQuery;
++      uint32_t      endQuery = kInvalidQuery;
++    };
++
++    enum class SlotState : uint8_t {
++      Idle      = 0,
++      Recording = 1,
++      Submitted = 2,
++    };
++
++    struct CaptureSlot {
++      VkQueryPool   pool = VK_NULL_HANDLE;
++      SlotState     state = SlotState::Idle;
++      uint64_t      frameIndex = 0ull;
++      uint64_t      submitFrame = 0ull;
++      uint32_t      usedQueries = 0u;
++      bool          overflowed = false;
++      uint32_t      frameStartQuery = kInvalidQuery;
++      uint32_t      frameEndQuery = kInvalidQuery;
++      double        wallMs = 0.0;
++      std::chrono::steady_clock::time_point startTime;
++      DxvkStatCounters startStats;
++      DxvkStatCounters endStats;
++      std::vector<PassRecord> passes;
++      std::vector<OpRecord>   ops;
++    };
++
++    DxvkDevice*  m_device = nullptr;
++    bool         m_enabled = false;
++    bool         m_recording = false;
++    bool         m_inPass = false;
++    bool         m_inOp = false;
++    uint32_t     m_interval = 300u;
++    uint64_t     m_frameIndex = 0ull;
++    int32_t      m_activeSlot = -1;
++    double       m_timestampPeriodNs = 0.0;
++    std::string  m_logPath;
++
++    std::array<CaptureSlot, kSlotCount> m_slots = { };
++
++    bool ensurePoolsInitialized();
++    bool checkAndConsumeTriggerFile() const;
++    uint32_t allocQuery(CaptureSlot& slot);
++    void pollSubmittedSlots();
++    void dumpSlot(const CaptureSlot& slot, const std::vector<uint64_t>& timestamps);
++
++  };
++
++}
+diff --git a/src/dxvk/meson.build b/src/dxvk/meson.build
+index 29b6d44..1ef56c5 100644
+--- a/src/dxvk/meson.build
++++ b/src/dxvk/meson.build
+@@ -36,6 +36,7 @@ dxvk_src = [
+   'dxvk_compute.cpp',
+   'dxvk_constant_state.cpp',
+   'dxvk_context.cpp',
++  'dxvk_duo_pass_profiler.cpp',
+   'dxvk_cs.cpp',
+   'dxvk_descriptor_heap.cpp',
+   'dxvk_descriptor_info.cpp',
+diff --git a/subprojects/.wraplock b/subprojects/.wraplock
+new file mode 100644
+index 0000000..e69de29
+-- 
+2.53.0
+

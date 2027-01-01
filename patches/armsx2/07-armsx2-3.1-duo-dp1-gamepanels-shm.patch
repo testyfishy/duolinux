@@ -1,0 +1,545 @@
+diff --git a/pcsx2-qt/CMakeLists.txt b/pcsx2-qt/CMakeLists.txt
+index dd950e5..9c663e6 100644
+--- a/pcsx2-qt/CMakeLists.txt
++++ b/pcsx2-qt/CMakeLists.txt
+@@ -53,6 +53,8 @@ target_sources(pcsx2-qt PRIVATE
+ 	Translations.cpp
+ 	QtAsyncCall.h
+ 	QtHost.cpp
++	DuoGamePanelBridge.cpp
++	DuoGamePanelBridge.h
+ 	QtHost.h
+ 	QtMetaTypes.h
+ 	QtKeyCodes.cpp
+diff --git a/pcsx2-qt/GameList/GameListWidget.cpp b/pcsx2-qt/GameList/GameListWidget.cpp
+index b1a9ed3..89e6a12 100644
+--- a/pcsx2-qt/GameList/GameListWidget.cpp
++++ b/pcsx2-qt/GameList/GameListWidget.cpp
+@@ -78,21 +78,39 @@ public:
+ 
+ 	void setFilterType(GameList::EntryType type)
+ 	{
++#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+ 		beginFilterChange();
++#endif
+ 		m_filter_type = type;
++#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+ 		endFilterChange(Direction::Rows);
++#else
++		invalidateFilter();
++#endif
+ 	}
+ 	void setFilterRegion(GameList::Region region)
+ 	{
++#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+ 		beginFilterChange();
++#endif
+ 		m_filter_region = region;
++#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+ 		endFilterChange(Direction::Rows);
++#else
++		invalidateFilter();
++#endif
+ 	}
+ 	void setFilterName(const QString& name)
+ 	{
++#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+ 		beginFilterChange();
++#endif
+ 		m_filter_name = name;
++#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+ 		endFilterChange(Direction::Rows);
++#else
++		invalidateFilter();
++#endif
+ 	}
+ 
+ 	bool filterAcceptsRow(int source_row, const QModelIndex& source_parent) const override
+diff --git a/pcsx2-qt/QtHost.cpp b/pcsx2-qt/QtHost.cpp
+index b0b54d1..b5389eb 100644
+--- a/pcsx2-qt/QtHost.cpp
++++ b/pcsx2-qt/QtHost.cpp
+@@ -12,6 +12,7 @@
+ #include "LogWindow.h"
+ #include "MainWindow.h"
+ #include "QtHost.h"
++#include "DuoGamePanelBridge.h"
+ #include "QtProgressCallback.h"
+ #include "QtShot.h"
+ #include "QtUtils.h"
+@@ -924,18 +925,21 @@ void Host::OnVMStarted()
+ 
+ void Host::OnVMDestroyed()
+ {
++	DuoGamePanelBridge::OnVMDestroyed();
+ 	emit g_emu_thread->onVMStopped();
+ 	g_emu_thread->startBackgroundControllerPollTimer();
+ }
+ 
+ void Host::OnVMPaused()
+ {
++	DuoGamePanelBridge::OnVMPaused(true);
+ 	g_emu_thread->startBackgroundControllerPollTimer();
+ 	emit g_emu_thread->onVMPaused();
+ }
+ 
+ void Host::OnVMResumed()
+ {
++	DuoGamePanelBridge::OnVMPaused(false);
+ 	// exit the event loop when we eventually return
+ 	g_emu_thread->getEventLoop()->quit();
+ 	g_emu_thread->stopBackgroundControllerPollTimer();
+@@ -950,6 +954,7 @@ void Host::OnVMResumed()
+ void Host::OnGameChanged(const std::string& title, const std::string& elf_override, const std::string& disc_path,
+ 	const std::string& disc_serial, u32 disc_crc, u32 current_crc)
+ {
++	DuoGamePanelBridge::OnGameChanged(title, elf_override, disc_serial, current_crc);
+ 	emit g_emu_thread->onGameChanged(QString::fromStdString(title), QString::fromStdString(elf_override),
+ 		QString::fromStdString(disc_path), QString::fromStdString(disc_serial), disc_crc, current_crc);
+ }
+@@ -1105,16 +1110,19 @@ void Host::OnPerformanceMetricsUpdated()
+ 
+ void Host::OnSaveStateLoading(const std::string_view filename)
+ {
++	DuoGamePanelBridge::OnStateLoading();
+ 	emit g_emu_thread->onSaveStateLoading(QtUtils::StringViewToQString(filename));
+ }
+ 
+ void Host::OnSaveStateLoaded(const std::string_view filename, bool was_successful)
+ {
++	DuoGamePanelBridge::OnStateLoaded();
+ 	emit g_emu_thread->onSaveStateLoaded(QtUtils::StringViewToQString(filename), was_successful);
+ }
+ 
+ void Host::OnSaveStateSaving(const std::string_view filename)
+ {
++	DuoGamePanelBridge::OnStateSaving();
+ }
+ 
+ void Host::OnSaveStateSaved(const std::string_view filename)
+@@ -1233,6 +1241,7 @@ void Host::OpenHostFileSelectorAsync(std::string_view title, bool select_directo
+ void Host::PumpMessagesOnCPUThread()
+ {
+ 	g_emu_thread->getEventLoop()->processEvents(QEventLoop::AllEvents);
++	DuoGamePanelBridge::Update();
+ }
+ 
+ void Host::RunOnCPUThread(std::function<void()> function, bool block /* = false */)
+diff --git a/pcsx2-qt/DuoGamePanelBridge.h b/pcsx2-qt/DuoGamePanelBridge.h
+new file mode 100644
+index 0000000..a149f1f
+--- /dev/null
++++ b/pcsx2-qt/DuoGamePanelBridge.h
+@@ -0,0 +1,16 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include "common/Pcsx2Defs.h"
++#include <string_view>
++
++namespace DuoGamePanelBridge
++{
++	void OnGameChanged(std::string_view title, std::string_view elf_override, std::string_view disc_serial, u32 current_crc);
++	void OnStateLoading();
++	void OnStateLoaded();
++	void OnStateSaving();
++	void OnVMDestroyed();
++	void OnVMPaused(bool paused);
++	void Update();
++} // namespace DuoGamePanelBridge
+diff --git a/pcsx2-qt/DuoGamePanelBridge.cpp b/pcsx2-qt/DuoGamePanelBridge.cpp
+new file mode 100644
+index 0000000..dc1b354
+--- /dev/null
++++ b/pcsx2-qt/DuoGamePanelBridge.cpp
+@@ -0,0 +1,390 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// DuoLinux Lock-Free Shared-Memory GamePanels Bridge for ARMSX2 3.1
++// Runs on the EE thread (<5 us/frame every 50 ms) with zero locks, zero GPU reads,
++// and optional Cortex-A53 background worker for GamePanelArt disc textures.
++
++#include "DuoGamePanelBridge.h"
++#include "duo_ps2_panel_shm.h"
++
++#include "GamePanels/GamePanelArt.h"
++#include "GamePanels/GamePanels.h"
++
++#include "Achievements.h"
++#include "CDVD/IsoFileFormats.h"
++#include "Host.h"
++#include "MemoryTypes.h"
++#include "PerformanceMetrics.h"
++#include "VMManager.h"
++#include "common/Error.h"
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fcntl.h>
++#include <sched.h>
++#include <string>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <thread>
++#include <unistd.h>
++
++using namespace GamePanels;
++using namespace DuoPs2Panel;
++
++namespace
++{
++	constexpr std::chrono::milliseconds SAMPLE_INTERVAL{50}; // 20 Hz
++
++	int s_shm_fd = -1;
++	ShmData* s_shm = nullptr;
++	bool s_disabled = false;
++
++	Game s_game = Game::None;
++	u32 s_program = 0;
++	u32 s_generation = 1;
++	s32 s_scene = 0;
++	bool s_paused = false;
++	uint32_t s_last_cmd_seq = 0;
++	std::string s_title;
++	std::string s_serial;
++	OwnDisplay s_own_display;
++	std::chrono::steady_clock::time_point s_next_sample{};
++	std::atomic<u32> s_art_req_gen{0};
++	std::atomic<s32> s_art_req_scene{-1};
++
++	void EnsureShm()
++	{
++		if (s_shm || s_disabled)
++			return;
++		if (const char* env = std::getenv("DUO_PS2_PANEL"); env && env[0] == '0')
++		{
++			s_disabled = true;
++			return;
++		}
++		s_shm_fd = shm_open(SHM_NAME, O_RDWR | O_CREAT, 0666);
++		if (s_shm_fd < 0)
++		{
++			s_disabled = true;
++			return;
++		}
++		struct stat st{};
++		if (fstat(s_shm_fd, &st) == 0 && static_cast<size_t>(st.st_size) < sizeof(ShmData))
++		{
++			if (ftruncate(s_shm_fd, sizeof(ShmData)) != 0)
++			{
++				close(s_shm_fd);
++				s_shm_fd = -1;
++				s_disabled = true;
++				return;
++			}
++		}
++		void* p = mmap(nullptr, sizeof(ShmData), PROT_READ | PROT_WRITE, MAP_SHARED, s_shm_fd, 0);
++		if (p == MAP_FAILED)
++		{
++			close(s_shm_fd);
++			s_shm_fd = -1;
++			s_disabled = true;
++			return;
++		}
++		s_shm = static_cast<ShmData*>(p);
++		if (s_shm->magic != SHM_MAGIC || s_shm->version != SHM_VERSION)
++		{
++			std::memset(s_shm, 0, sizeof(ShmData));
++			s_shm->version = SHM_VERSION;
++			s_shm->magic = SHM_MAGIC;
++		}
++		s_shm->emu_pid = static_cast<int32_t>(getpid());
++		s_last_cmd_seq = s_shm->cmd_seq.load(std::memory_order_acquire);
++	}
++
++	void TriggerDiscArtAsync(Game game, u32 gen, s32 scene)
++	{
++		if (game == Game::None || !s_shm)
++			return;
++		if ((AllParts(game) & (DISC_PART | LASTING_PART)) == 0)
++			return;
++		if (s_art_req_gen.load() == gen && s_art_req_scene.load() == scene)
++			return;
++		s_art_req_gen.store(gen);
++		s_art_req_scene.store(scene);
++
++		const std::string disc_path = VMManager::GetDiscPath();
++		if (disc_path.empty())
++			return;
++
++		std::thread([game, gen, scene, disc_path]() {
++			// Pin background disc-art decoder strictly to Cortex-A53 cores 0-3!
++			cpu_set_t set;
++			CPU_ZERO(&set);
++			for (int c = 0; c < 4; ++c)
++				CPU_SET(c, &set);
++			sched_setaffinity(0, sizeof(set), &set);
++
++			InputIsoFile iso;
++			Error err;
++			if (!iso.Open(disc_path, &err, true))
++				return;
++
++			auto reader = [&iso](u32 sector, std::span<u8> dest) -> bool {
++				std::array<u8, 2352 + 24> buf{};
++				size_t offset = 0;
++				while (offset < dest.size())
++				{
++					if (sector >= iso.GetBlockCount() || iso.ReadSync(buf.data(), sector) < 2048)
++						return false;
++					const size_t chunk = std::min<size_t>(2048, dest.size() - offset);
++					std::memcpy(dest.data() + offset, buf.data() + 24, chunk);
++					offset += chunk;
++					++sector;
++				}
++				return true;
++			};
++
++			auto publish = [gen, scene](const char* name, int w, int h, int tile, const std::vector<u32>& pixels) -> bool {
++				if (!s_shm || s_art_req_gen.load() != gen || s_art_req_scene.load() != scene)
++					return false;
++				if (tile >= 0 || w <= 0 || h <= 0 || pixels.empty())
++					return true;
++				if (w > int(ART_MAX_W) || h > int(ART_MAX_H))
++					return true;
++				// Prefer street/area map textures
++				const bool is_map = name && (std::strstr(name, "map") || std::strstr(name, "floor") || std::strstr(name, "radar"));
++				if (!is_map && s_shm->art_generation == gen && s_shm->art_scene == scene && s_shm->art_width > 0)
++					return true;
++
++				s_shm->art_seq.fetch_add(1, std::memory_order_release);
++				s_shm->art_generation = gen;
++				s_shm->art_scene = scene;
++				s_shm->art_width = w;
++				s_shm->art_height = h;
++				std::snprintf(s_shm->art_name, sizeof(s_shm->art_name), "%s", name ? name : "art");
++				const size_t n = std::min<size_t>(pixels.size(), ART_MAX_PIXELS);
++				std::memcpy(s_shm->art_pixels, pixels.data(), n * sizeof(u32));
++				s_shm->art_seq.fetch_add(1, std::memory_order_release);
++				return true;
++			};
++
++			PublishDisc(game, reader, publish, scene, DISC_PART | LASTING_PART);
++		}).detach();
++	}
++
++	void HandleTouchCommands()
++	{
++		if (!s_shm)
++			return;
++		const uint32_t seq = s_shm->cmd_seq.load(std::memory_order_acquire);
++		if (seq == s_last_cmd_seq)
++			return;
++		s_last_cmd_seq = seq;
++		const uint32_t cmd = s_shm->cmd_id.load(std::memory_order_relaxed);
++		if (!VMManager::HasValidVM())
++			return;
++
++		switch (cmd)
++		{
++			case CMD_SAVE_STATE:
++				VMManager::SaveStateToSlot(1, false, {});
++				break;
++			case CMD_LOAD_STATE:
++				VMManager::LoadStateFromSlot(1);
++				break;
++			case CMD_TOGGLE_TURBO:
++			{
++				const auto mode = VMManager::GetLimiterMode();
++				VMManager::SetLimiterMode(mode == LimiterModeType::Turbo ? LimiterModeType::Nominal : LimiterModeType::Turbo);
++				break;
++			}
++			case CMD_TOGGLE_PAUSE:
++				VMManager::SetPaused(VMManager::GetState() != VMState::Paused);
++				break;
++			default:
++				break;
++		}
++	}
++} // namespace
++
++void DuoGamePanelBridge::OnGameChanged(std::string_view title, std::string_view elf_override, std::string_view disc_serial, u32 current_crc)
++{
++	EnsureShm();
++	const Game game = elf_override.empty() ? Identify(disc_serial, current_crc) : Game::None;
++	if (game != s_game && current_crc != 0 && current_crc == s_program && eeMem)
++		s_own_display.PutBack(s_game, eeMem->Main);
++	s_own_display = {};
++	s_game = game;
++	s_program = current_crc;
++	s_generation++;
++	s_scene = 0;
++	s_title = std::string(title);
++	s_serial = std::string(disc_serial);
++	if (s_shm)
++		s_shm->disc_crc = current_crc;
++}
++
++void DuoGamePanelBridge::OnStateLoading()
++{
++	s_generation++;
++}
++
++void DuoGamePanelBridge::OnStateLoaded()
++{
++	s_own_display.OnStateLoaded();
++}
++
++void DuoGamePanelBridge::OnStateSaving()
++{
++	if (eeMem && s_game != Game::None)
++		s_own_display.PutBack(s_game, eeMem->Main);
++}
++
++void DuoGamePanelBridge::OnVMDestroyed()
++{
++	s_game = Game::None;
++	s_program = 0;
++	s_generation++;
++	s_paused = false;
++	s_own_display = {};
++	if (s_shm)
++	{
++		s_shm->seq.fetch_add(1, std::memory_order_release);
++		s_shm->vm_running = 0;
++		s_shm->game_id = 0;
++		s_shm->g = {};
++		s_shm->seq.fetch_add(1, std::memory_order_release);
++	}
++}
++
++void DuoGamePanelBridge::OnVMPaused(bool paused)
++{
++	s_paused = paused;
++	if (s_shm)
++	{
++		s_shm->seq.fetch_add(1, std::memory_order_release);
++		s_shm->vm_running = paused ? 2 : 1;
++		s_shm->seq.fetch_add(1, std::memory_order_release);
++	}
++}
++
++void DuoGamePanelBridge::Update()
++{
++	EnsureShm();
++	if (!s_shm)
++		return;
++
++	HandleTouchCommands();
++
++	const bool has_vm = VMManager::HasValidVM() && VMManager::Internal::HasBootedELF() && eeMem != nullptr;
++	const bool hardcore = Achievements::IsHardcoreModeActive();
++
++	// Apply OwnDisplay top-screen HUD auto-hide when requested by DP-1 touch button
++	if (s_game != Game::None && has_vm)
++	{
++		const u32 req_hide = s_shm->requested_hide_items.load(std::memory_order_acquire);
++		s_own_display.Update(s_game, eeMem->Main, req_hide, hardcore);
++		s_shm->active_hide_items.store(hardcore ? 0u : req_hide, std::memory_order_relaxed);
++	}
++
++	const auto now = std::chrono::steady_clock::now();
++	if (now < s_next_sample)
++		return;
++	s_next_sample = now + SAMPLE_INTERVAL;
++
++	const auto t0 = std::chrono::steady_clock::now();
++
++	Frame frame{};
++	if (s_game != Game::None && has_vm && VMManager::GetState() == VMState::Running)
++	{
++		frame = Sample(s_game, eeMem->Main, hardcore, s_scene);
++		frame[Generation] = static_cast<s32>(s_generation);
++		if (frame[Valid])
++		{
++			if (frame[Scene] != s_scene)
++			{
++				s_scene = frame[Scene];
++				TriggerDiscArtAsync(s_game, s_generation, s_scene);
++			}
++			else if (s_art_req_gen.load() != s_generation)
++			{
++				TriggerDiscArtAsync(s_game, s_generation, s_scene);
++			}
++		}
++	}
++
++	SummaryGauges g{};
++	g.valid        = frame[Valid];
++	g.health       = frame[Health];
++	g.capacity     = frame[Capacity];
++	g.armour       = frame[Armour];
++	g.stamina      = frame[Stamina];
++	g.stamina_cap  = frame[StaminaCap];
++	g.magic        = frame[Magic];
++	g.magic_cap    = frame[MagicCap];
++	g.rage         = frame[Rage];
++	g.money        = frame[Money];
++	g.wanted       = frame[Wanted];
++	g.hour         = frame[Hour];
++	g.minute       = frame[Minute];
++	g.clip         = frame[Clip];
++	g.reserve      = frame[Reserve];
++	g.magazine     = frame[Magazine];
++	g.speed        = frame[Speed];
++	g.miles        = frame[Miles];
++	g.gear         = frame[Gear];
++	g.revs         = frame[Revs];
++	g.redline      = frame[RedLine];
++	g.dial_end     = frame[DialEnd];
++	g.rank         = frame[Rank];
++	g.cars         = frame[Cars];
++	g.lap          = frame[Lap];
++	g.laps         = frame[Laps];
++	g.lap_time_ms  = frame[LapTime];
++	g.last_lap_ms  = frame[LastLap];
++	g.best_lap_ms  = frame[BestLap];
++	g.boost        = frame[Boost];
++	g.fuel         = frame[Fuel];
++	g.tank         = frame[Tank];
++	g.throttle     = frame[Throttle];
++	g.brake        = frame[Brake];
++	g.east         = frame[East];
++	g.north        = frame[North];
++	g.facing_deg   = frame[Facing];
++	g.camo         = frame[Camo];
++	g.heat         = frame[Heat];
++	g.energy       = frame[Energy];
++	g.members      = frame[Members];
++	g.in_fight     = frame[InFight];
++	g.halted       = frame[Halted];
++	g.foe_health   = frame[FoeHealth];
++	g.foe_capacity = frame[FoeCapacity];
++	g.nearby       = frame[Nearby];
++	g.scene        = frame[Scene];
++	g.xp           = frame[Experience];
++	g.xp_cap       = frame[ExperienceCap];
++
++	const auto t1 = std::chrono::steady_clock::now();
++	const uint32_t pub_us = static_cast<uint32_t>(
++		std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
++
++	// Lock-free seqlock publish
++	s_shm->seq.fetch_add(1, std::memory_order_release);
++	s_shm->emu_pid       = static_cast<int32_t>(getpid());
++	s_shm->vm_running    = !VMManager::HasValidVM() ? 0 : (s_paused ? 2 : 1);
++	s_shm->game_id       = static_cast<int32_t>(s_game);
++	s_shm->generation    = s_generation;
++	s_shm->hardcore      = hardcore ? 1 : 0;
++	s_shm->turbo_active  = (VMManager::HasValidVM() && VMManager::GetLimiterMode() == LimiterModeType::Turbo) ? 1 : 0;
++	s_shm->frame_count   = static_cast<uint32_t>(std::min<size_t>(frame.size(), MAX_FRAME_INTS));
++	s_shm->publish_us    = pub_us;
++	s_shm->fps_x100      = static_cast<uint32_t>(std::max(0.0f, PerformanceMetrics::GetFPS()) * 100.0f);
++	s_shm->speed_pct_x10 = static_cast<uint32_t>(std::max(0.0f, PerformanceMetrics::GetSpeed()) * 10.0f);
++	s_shm->ee_pct_x10    = static_cast<uint32_t>(std::max(0.0, PerformanceMetrics::GetCPUThreadUsage()) * 10.0);
++	s_shm->gs_pct_x10    = static_cast<uint32_t>(std::max(0.0f, PerformanceMetrics::GetGSThreadUsage()) * 10.0f);
++	s_shm->frame_ms_x100 = static_cast<uint32_t>(std::max(0.0f, PerformanceMetrics::GetAverageFrameTime()) * 100.0f);
++	std::snprintf(s_shm->serial, sizeof(s_shm->serial), "%s", s_serial.c_str());
++	std::snprintf(s_shm->title, sizeof(s_shm->title), "%s", s_title.c_str());
++	s_shm->g = g;
++	std::memcpy(s_shm->raw_frame, frame.data(), s_shm->frame_count * sizeof(int32_t));
++	s_shm->seq.fetch_add(1, std::memory_order_release);
++}

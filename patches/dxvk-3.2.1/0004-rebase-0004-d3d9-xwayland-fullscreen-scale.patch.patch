@@ -1,0 +1,110 @@
+From 1281b9ba30204db0415f455ed599dcd1ea1e8743 Mon Sep 17 00:00:00 2001
+From: DuoLinux Rebase <duolinux@local>
+Date: Fri, 1 Jan 2027 15:08:09 -0700
+Subject: [PATCH 4/9] rebase: 0004-d3d9-xwayland-fullscreen-scale.patch
+
+---
+ src/d3d9/d3d9_adapter.cpp   | 36 ++++++++++++++++++++++++++++++++++++
+ src/d3d9/d3d9_swapchain.cpp | 18 ++++++++++++++++--
+ 2 files changed, 52 insertions(+), 2 deletions(-)
+
+diff --git a/src/d3d9/d3d9_adapter.cpp b/src/d3d9/d3d9_adapter.cpp
+index 2332e6d..794cb70 100644
+--- a/src/d3d9/d3d9_adapter.cpp
++++ b/src/d3d9/d3d9_adapter.cpp
+@@ -879,6 +879,25 @@ namespace dxvk {
+   }
+ 
+ 
++
++  static uint32_t getDuoD3D9MaxHeight() {
++    static int cached = -1;
++    if (cached < 0) {
++      std::string v = env::getEnvVar("DUO_D3D9_MAX_HEIGHT");
++      int h = v.empty() ? 0 : std::atoi(v.c_str());
++      cached = (h >= 240 && h <= 2160) ? h : 0;
++    }
++    return uint32_t(cached);
++  }
++
++  static void clampDuoWsiMode(wsi::WsiMode& mode, uint32_t maxH) {
++    if (maxH > 0 && mode.height > maxH && mode.height > 0) {
++      uint32_t w = uint32_t((uint64_t(mode.width) * maxH + mode.height / 2) / mode.height);
++      mode.width = (w + 1u) & ~1u;
++      mode.height = maxH;
++    }
++  }
++
+   HRESULT D3D9Adapter::GetAdapterDisplayModeEx(
+           D3DDISPLAYMODEEX*   pMode,
+           D3DDISPLAYROTATION* pRotation) {
+@@ -898,6 +917,7 @@ namespace dxvk {
+       return D3DERR_INVALIDCALL;
+     }
+ 
++    clampDuoWsiMode(mode, getDuoD3D9MaxHeight());
+     *pMode = ConvertDisplayMode(mode);
+     return D3D_OK;
+   }
+@@ -1069,6 +1089,10 @@ namespace dxvk {
+           !IsCountCompatibleMode(devMode))
+         continue;
+ 
++      const uint32_t duoMaxH = getDuoD3D9MaxHeight();
++      if (duoMaxH > 0 && devMode.height > duoMaxH)
++        continue;
++
+       D3DDISPLAYMODEEX mode = ConvertDisplayMode(devMode);
+       // Fix up the D3DFORMAT to match what we are enumerating
+       mode.Format = static_cast<D3DFORMAT>(Format);
+@@ -1076,6 +1100,18 @@ namespace dxvk {
+       if (std::count(m_modes.begin(), m_modes.end(), mode) == 0)
+         m_modes.push_back(mode);
+     }
++
++    const uint32_t duoMaxH = getDuoD3D9MaxHeight();
++    if (duoMaxH > 0) {
++      wsi::WsiMode cur = { };
++      if (wsi::getCurrentDisplayMode(wsi::getDefaultMonitor(), &cur) && cur.height > duoMaxH) {
++        clampDuoWsiMode(cur, duoMaxH);
++        D3DDISPLAYMODEEX vmode = ConvertDisplayMode(cur);
++        vmode.Format = static_cast<D3DFORMAT>(Format);
++        if (std::count(m_modes.begin(), m_modes.end(), vmode) == 0)
++          m_modes.push_back(vmode);
++      }
++    }
+   }
+ 
+ 
+diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
+index eee5a6d..0595249 100644
+--- a/src/d3d9/d3d9_swapchain.cpp
++++ b/src/d3d9/d3d9_swapchain.cpp
+@@ -1309,8 +1309,22 @@ namespace dxvk {
+         Logger::warn(str::format("D3D9SwapChainEx::ChangeDisplayMode: Keeping desktop mode ",
+           currentMode.width, "x", currentMode.height, " for adapter group head"));
+       }
+-    } else if (!wsi::setWindowMode(monitor, m_window, &m_windowState, wsiMode)) {
+-      return D3DERR_NOTAVAILABLE;
++    } else {
++      std::string duoMaxHStr = env::getEnvVar("DUO_D3D9_MAX_HEIGHT");
++      int duoMaxH = duoMaxHStr.empty() ? 0 : std::atoi(duoMaxHStr.c_str());
++      if (duoMaxH >= 240 && duoMaxH <= 2160) {
++        Logger::info(str::format("D3D9: DUO_D3D9_MAX_HEIGHT=", duoMaxH,
++          " active — keeping native desktop mode and scaling ", wsiMode.width, "x", wsiMode.height, " full-bleed"));
++      } else if (!wsi::setWindowMode(monitor, m_window, &m_windowState, wsiMode)) {
++        wsi::WsiMode curMode = { };
++        if (wsi::getCurrentDisplayMode(monitor, &curMode) &&
++            curMode.width >= wsiMode.width && curMode.height >= wsiMode.height) {
++          Logger::warn(str::format("D3D9: setWindowMode(", wsiMode.width, "x", wsiMode.height,
++            ") unavailable on compositor; scaling full-bleed onto ", curMode.width, "x", curMode.height));
++        } else {
++          return D3DERR_NOTAVAILABLE;
++        }
++      }
+     }
+ 
+     m_displayRefreshRate = 0.0;
+-- 
+2.53.0
+

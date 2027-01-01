@@ -4,7 +4,7 @@
 # tuned for Retroid Pocket Duo Lite (SM6125, Cortex-A73 ARMv8.0-A).
 #
 # Usage:
-#   bash toolkit/cross/build-dxvk-arm64ec.sh [--dxvk-ref v2.7.1] [--vkd3d-ref v3.2] [--cpu cortex-a73]
+#   bash toolkit/cross/build-dxvk-arm64ec.sh [--dxvk-ref v3.2.1] [--vkd3d-ref v3.2] [--cpu cortex-a73]
 #   bash toolkit/cross/build-dxvk-arm64ec.sh --validate-only
 #   bash toolkit/cross/build-dxvk-arm64ec.sh --deploy [--host root@10.55.0.1] [--key /root/.ssh/duo_key]
 #   bash toolkit/cross/build-dxvk-arm64ec.sh --rollback [--host root@10.55.0.1] [--key /root/.ssh/duo_key]
@@ -20,7 +20,7 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-DXVK_REF="${DXVK_REF:-v2.7.1}"
+DXVK_REF="${DXVK_REF:-v3.2.1}"
 VKD3D_REF="${VKD3D_REF:-v3.2}"
 TUNE_CPU="${DXVK_TUNE_CPU:-cortex-a73}"
 WORK_DIR="${DXVK_WORK_DIR:-/root/duo-build/dxvk-arm64ec-build}"
@@ -38,16 +38,24 @@ BUILD_VKD3D="1"
 DEPLOY_DXVK="1"
 DEPLOY_VKD3D="1"
 
-TARGET_DXVK_DIR="/opt/duosteam/dxvk-2.7.1/arm64ec"
-BACKUP_DXVK_DIR="/opt/duosteam/dxvk-2.7.1/arm64ec.bak-orig"
-TARGET_DXVK_X32_DIR="/opt/duosteam/dxvk-2.7.1/x32"
-BACKUP_DXVK_X32_DIR="/opt/duosteam/dxvk-2.7.1/x32.bak-orig"
+DXVK_VER="${DXVK_REF#v}"
+TARGET_DXVK_DIR="/opt/duosteam/dxvk-${DXVK_VER}/arm64ec"
+BACKUP_DXVK_DIR="/opt/duosteam/dxvk-${DXVK_VER}/arm64ec.bak-orig"
+TARGET_DXVK_X32_DIR="/opt/duosteam/dxvk-${DXVK_VER}/x32"
+BACKUP_DXVK_X32_DIR="/opt/duosteam/dxvk-${DXVK_VER}/x32.bak-orig"
 TARGET_VKD3D_DIR="/opt/duosteam/vkd3d-proton/arm64ec"
 TARGET_VKD3D_X32_DIR="/opt/duosteam/vkd3d-proton/x32"
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --dxvk-ref)     DXVK_REF="$2"; shift 2 ;;
+        --dxvk-ref)
+            DXVK_REF="$2"
+            DXVK_VER="${DXVK_REF#v}"
+            TARGET_DXVK_DIR="/opt/duosteam/dxvk-${DXVK_VER}/arm64ec"
+            BACKUP_DXVK_DIR="/opt/duosteam/dxvk-${DXVK_VER}/arm64ec.bak-orig"
+            TARGET_DXVK_X32_DIR="/opt/duosteam/dxvk-${DXVK_VER}/x32"
+            BACKUP_DXVK_X32_DIR="/opt/duosteam/dxvk-${DXVK_VER}/x32.bak-orig"
+            shift 2 ;;
         --vkd3d-ref)    VKD3D_REF="$2"; shift 2 ;;
         --cpu)          TUNE_CPU="$2"; shift 2 ;;
         --work-dir)     WORK_DIR="$2"; OUT_DIR="$WORK_DIR/out"; shift 2 ;;
@@ -288,48 +296,59 @@ build_all() {
             git clone --depth 1 --branch "$DXVK_REF" --recurse-submodules --shallow-submodules \
                 https://github.com/doitsujin/dxvk.git "$dxvk_src"
         fi
-        # Apply DuoLinux global DXVK patches idempotently:
-        local p1="$REPO/patches/dxvk/0001-util-env-dynamic-buffer-fix-260-char-truncation.patch"
-        if [ -f "$p1" ] && grep -q 'result.resize(MAX_PATH + 1)' "$dxvk_src/src/util/util_env.cpp"; then
-            echo "Applying $(basename "$p1")..."
-            (cd "$dxvk_src" && patch -p1 < "$p1")
-        fi
-        local p2="$REPO/patches/dxvk/0002-d3d11-non-coherent-host-cached-staging-textures.patch"
-        if [ -f "$p2" ] && ! grep -q 'hasNonCoherentCachedOnly' "$dxvk_src/src/dxvk/dxvk_memory.h"; then
-            echo "Applying $(basename "$p2")..."
-            (cd "$dxvk_src" && patch -p1 < "$p2")
-        fi
-        local p3="$REPO/patches/dxvk/0003-d3d11-staging-readonly-image-mirror-elision.patch"
-        if [ -f "$p3" ] && ! grep -q 'MirrorElideEnabled' "$dxvk_src/src/d3d11/d3d11_texture.h"; then
-            echo "Applying $(basename "$p3")..."
-            (cd "$dxvk_src" && patch -p1 < "$p3")
-        fi
-        local p4="$REPO/patches/dxvk/0004-d3d9-xwayland-fullscreen-scale.patch"
-        if [ -f "$p4" ] && ! grep -q 'getDuoD3D9MaxHeight' "$dxvk_src/src/d3d9/d3d9_adapter.cpp"; then
-            echo "Applying $(basename "$p4")..."
-            (cd "$dxvk_src" && patch -p1 < "$p4")
-        fi
-        local p5="$REPO/patches/dxvk/0005-d3d11-ubwc-typeless-and-sdr-rt.patch"
-        if [ -f "$p5" ] && ! grep -q 'DuoUbwcTypelessEnabled' "$dxvk_src/src/d3d11/d3d11_texture.cpp"; then
-            echo "Applying $(basename "$p5")..."
-            (cd "$dxvk_src" && patch -p1 < "$p5")
-        fi
-        local p6="$REPO/patches/dxvk/0006-dxgi-xwayland-fullscreen-scale.patch"
-        if [ -f "$p6" ] && ! grep -q 'getDuoDxgiMaxHeight' "$dxvk_src/src/dxgi/dxgi_output.cpp"; then
-            echo "Applying $(basename "$p6")..."
-            (cd "$dxvk_src" && patch -p1 < "$p6")
-        fi
-        # Note: 0008 stacks cleanly on 0001..0006 and supersedes 0007's static RT/shadow scaler
-        # while adding closed-loop adaptive DRS (0007 overlapped 0002/0003/0005 hunks).
-        local p8="$REPO/patches/dxvk/0008-d3d11-adaptive-drs-gpu-feedback.patch"
-        if [ -f "$p8" ] && [ ! -f "$dxvk_src/src/d3d11/d3d11_duo_drs.h" ]; then
-            echo "Applying $(basename "$p8")..."
-            (cd "$dxvk_src" && patch -p1 < "$p8")
-        fi
-        local p9="$REPO/patches/dxvk/0009-d3d11-pass-profiler-and-a610-opt.patch"
-        if [ -f "$p9" ] && [ ! -f "$dxvk_src/src/dxvk/dxvk_duo_pass_profiler.h" ]; then
-            echo "Applying $(basename "$p9")..."
-            (cd "$dxvk_src" && patch -p1 < "$p9")
+        # Ensure nested submodules (e.g. dxbc-spirv/subprojects/spirv_headers in v3.2.1+) are present
+        (cd "$dxvk_src" && git submodule update --init --recursive --depth 1)
+        # Apply versioned DuoLinux patch series (patches/dxvk-<ver>/ if present, else legacy patches/dxvk/):
+        if [ -d "$REPO/patches/dxvk-${DXVK_VER}" ]; then
+            echo "=== Applying DuoLinux DXVK ${DXVK_VER} patch series ==="
+            for dp in "$REPO"/patches/dxvk-"${DXVK_VER}"/*.patch; do
+                [ -f "$dp" ] || continue
+                if (cd "$dxvk_src" && git apply --check "$dp" >/dev/null 2>&1); then
+                    echo "Applying $(basename "$dp")..."
+                    (cd "$dxvk_src" && git apply "$dp")
+                fi
+            done
+        else
+            local p1="$REPO/patches/dxvk/0001-util-env-dynamic-buffer-fix-260-char-truncation.patch"
+            if [ -f "$p1" ] && grep -q 'result.resize(MAX_PATH + 1)' "$dxvk_src/src/util/util_env.cpp"; then
+                echo "Applying $(basename "$p1")..."
+                (cd "$dxvk_src" && patch -p1 < "$p1")
+            fi
+            local p2="$REPO/patches/dxvk/0002-d3d11-non-coherent-host-cached-staging-textures.patch"
+            if [ -f "$p2" ] && ! grep -q 'hasNonCoherentCachedOnly' "$dxvk_src/src/dxvk/dxvk_memory.h"; then
+                echo "Applying $(basename "$p2")..."
+                (cd "$dxvk_src" && patch -p1 < "$p2")
+            fi
+            local p3="$REPO/patches/dxvk/0003-d3d11-staging-readonly-image-mirror-elision.patch"
+            if [ -f "$p3" ] && ! grep -q 'MirrorElideEnabled' "$dxvk_src/src/d3d11/d3d11_texture.h"; then
+                echo "Applying $(basename "$p3")..."
+                (cd "$dxvk_src" && patch -p1 < "$p3")
+            fi
+            local p4="$REPO/patches/dxvk/0004-d3d9-xwayland-fullscreen-scale.patch"
+            if [ -f "$p4" ] && ! grep -q 'getDuoD3D9MaxHeight' "$dxvk_src/src/d3d9/d3d9_adapter.cpp"; then
+                echo "Applying $(basename "$p4")..."
+                (cd "$dxvk_src" && patch -p1 < "$p4")
+            fi
+            local p5="$REPO/patches/dxvk/0005-d3d11-ubwc-typeless-and-sdr-rt.patch"
+            if [ -f "$p5" ] && ! grep -q 'DuoUbwcTypelessEnabled' "$dxvk_src/src/d3d11/d3d11_texture.cpp"; then
+                echo "Applying $(basename "$p5")..."
+                (cd "$dxvk_src" && patch -p1 < "$p5")
+            fi
+            local p6="$REPO/patches/dxvk/0006-dxgi-xwayland-fullscreen-scale.patch"
+            if [ -f "$p6" ] && ! grep -q 'getDuoDxgiMaxHeight' "$dxvk_src/src/dxgi/dxgi_output.cpp"; then
+                echo "Applying $(basename "$p6")..."
+                (cd "$dxvk_src" && patch -p1 < "$p6")
+            fi
+            local p8="$REPO/patches/dxvk/0008-d3d11-adaptive-drs-gpu-feedback.patch"
+            if [ -f "$p8" ] && [ ! -f "$dxvk_src/src/d3d11/d3d11_duo_drs.h" ]; then
+                echo "Applying $(basename "$p8")..."
+                (cd "$dxvk_src" && patch -p1 < "$p8")
+            fi
+            local p9="$REPO/patches/dxvk/0009-d3d11-pass-profiler-and-a610-opt.patch"
+            if [ -f "$p9" ] && [ ! -f "$dxvk_src/src/dxvk/dxvk_duo_pass_profiler.h" ]; then
+                echo "Applying $(basename "$p9")..."
+                (cd "$dxvk_src" && patch -p1 < "$p9")
+            fi
         fi
         # LLVM 23 libc++ compatibility fixes:
         # 1) tightened transitive <algorithm> includes (std::transform)

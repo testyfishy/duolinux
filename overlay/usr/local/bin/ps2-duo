@@ -223,6 +223,15 @@ if [ "$ENGINE" = "armsx2" ] && [ "$DUO_PS2_THREAD_PIN" = "0" ]; then
     USE_INNER_PIN=1
 fi
 
+# DuoLinux v0.5.0: Auto-launch decoupled Cortex-A53 DP-1 GamePanels companion for ARMSX2 3.1
+if [ "$ENGINE" = "armsx2" ] && [ "${DUO_PS2_PANEL:-1}" != "0" ] && [ -x /usr/local/bin/duo-ps2-panel ] && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    if ! pgrep -x duo-ps2-panel >/dev/null 2>&1; then
+        /usr/local/bin/duo-ps2-panel >/dev/null 2>&1 &
+        _DUO_PANEL_PID=$!
+        ( while kill -0 $$ 2>/dev/null; do sleep 1; done; kill "$_DUO_PANEL_PID" 2>/dev/null || true ) >/dev/null 2>&1 &
+    fi
+fi
+
 # When DuoRetroid already owns duo-gamemode-ctl, exec directly with no double refcount
 if [ "${DUORETROID_GAMEMODE_OWNED:-0}" = "1" ]; then
     LAUNCH_PREFIX=()

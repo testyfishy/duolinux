@@ -115,7 +115,7 @@ fi
 
 # Unified SM6125 heterogeneous scheduler & 2 MiB THP shim (libduo_sched.so, fallback libduo_dolphin_opt.so)
 export DUO_DOLPHIN_THREAD_PIN="${DUO_DOLPHIN_THREAD_PIN:-1}"
-export DUO_DOLPHIN_JIT_THP="${DUO_DOLPHIN_JIT_THP:-1}"
+export DUO_DOLPHIN_JIT_THP="${DUO_DOLPHIN_JIT_THP:-0}"
 export DUO_DOLPHIN_RAM_THP="${DUO_DOLPHIN_RAM_THP:-1}"
 export DUO_DOLPHIN_TIMERSLACK="${DUO_DOLPHIN_TIMERSLACK:-1}"
 SCHED_SO=""

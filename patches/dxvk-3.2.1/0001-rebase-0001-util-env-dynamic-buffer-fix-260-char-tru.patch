@@ -1,0 +1,38 @@
+From df561c91a75aad73f12a7b7993eefc011b3483ee Mon Sep 17 00:00:00 2001
+From: DuoLinux Rebase <duolinux@local>
+Date: Fri, 1 Jan 2027 15:07:33 -0700
+Subject: [PATCH 1/9] rebase:
+ 0001-util-env-dynamic-buffer-fix-260-char-truncation.patch
+
+---
+ src/util/util_env.cpp | 12 +++++++-----
+ 1 file changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/src/util/util_env.cpp b/src/util/util_env.cpp
+index e3a82f2..4f76cd7 100644
+--- a/src/util/util_env.cpp
++++ b/src/util/util_env.cpp
+@@ -23,13 +23,15 @@ namespace dxvk::env {
+ 
+   std::string getEnvVar(const char* name) {
+ #ifdef _WIN32
+-    std::vector<WCHAR> result;
+-    result.resize(MAX_PATH + 1);
++    std::wstring wname = str::tows(name);
++    DWORD len = ::GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
++    if (!len)
++      return "";
+ 
+-    DWORD len = ::GetEnvironmentVariableW(str::tows(name).c_str(), result.data(), MAX_PATH);
+-    if (!len || len >= MAX_PATH)
++    std::vector<WCHAR> result(len);
++    len = ::GetEnvironmentVariableW(wname.c_str(), result.data(), len);
++    if (!len || len >= result.size())
+       return "";
+-    result.resize(len + 1);
+ 
+     return str::fromws(result.data());
+ #else
+-- 
+2.53.0
+

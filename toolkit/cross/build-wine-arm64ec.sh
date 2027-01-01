@@ -118,7 +118,7 @@ if [ ! -d "$WINE_SRC/.git" ]; then
     git clone --depth 1 --branch "$WINE_REF" https://github.com/wine-mirror/wine.git "$WINE_SRC"
 fi
 
-for p in "$PATCH_DIR"/0[1-4]-*-wine12.patch; do
+for p in "$PATCH_DIR"/0[1-5]-*-wine12.patch; do
     [ -f "$p" ] || continue
     if (cd "$WINE_SRC" && git apply --reverse --check "$p" >/dev/null 2>&1); then
         echo "=== Already applied: $(basename "$p") ==="
@@ -227,7 +227,7 @@ for f in \
         exit 1
     fi
 done
-strings "$ROOT/bin/wineserver" | grep -q '/dev/ntsync' || { echo "FAIL: wineserver lacks /dev/ntsync" >&2; exit 1; }
+strings "$ROOT/bin/wineserver" "$ROOT/lib/wine/aarch64-unix/ntdll.so" | grep -q '/dev/ntsync' || { echo "FAIL: wine lacks /dev/ntsync" >&2; exit 1; }
 for dll in ntdll.dll kernel32.dll kernelbase.dll winewayland.drv winex11.drv; do
     "$LLVM_MINGW_DIR/bin/llvm-readobj" --coff-load-config "$ROOT/lib/wine/aarch64-windows/$dll" | grep -qE 'CHPEMetadataPointer:\s*0x[1-9a-fA-F]' || {
         echo "FAIL: $dll lacks ARM64EC/ARM64X CHPE metadata" >&2

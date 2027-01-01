@@ -1,0 +1,132 @@
+From 0a35fb0453c5fea214fd73f491a3592f0bdb7688 Mon Sep 17 00:00:00 2001
+From: DuoLinux Rebase <duolinux@local>
+Date: Fri, 1 Jan 2027 15:08:30 -0700
+Subject: [PATCH 6/9] rebase: 0006-dxgi-xwayland-fullscreen-scale.patch
+
+---
+ src/dxgi/dxgi_output.cpp    | 69 +++++++++++++++++++++++++++++++++----
+ src/dxgi/dxgi_swapchain.cpp | 17 +++++++--
+ 2 files changed, 77 insertions(+), 9 deletions(-)
+
+diff --git a/src/dxgi/dxgi_output.cpp b/src/dxgi/dxgi_output.cpp
+index 8814f5c..9b390e4 100644
+--- a/src/dxgi/dxgi_output.cpp
++++ b/src/dxgi/dxgi_output.cpp
+@@ -20,6 +20,16 @@
+ 
+ namespace dxvk {
+ 
++  static uint32_t getDuoDxgiMaxHeight() {
++    static int cached = -1;
++    if (cached < 0) {
++      std::string v = env::getEnvVar("DUO_DXGI_MAX_HEIGHT");
++      int h = v.empty() ? 0 : std::atoi(v.c_str());
++      cached = (h >= 240 && h <= 2160) ? h : 0;
++    }
++    return uint32_t(cached);
++  }
++
+   DxgiOutput::DxgiOutput(
+     const Com<DxgiFactory>& factory,
+     const Com<DxgiAdapter>& adapter,
+@@ -322,17 +332,62 @@ namespace dxvk {
+       // Skip modes with incompatible formats
+       if (devMode.bitsPerPixel != GetMonitorFormatBpp(EnumFormat))
+         continue;
+-      
+-      if (pDesc != nullptr) {
+-        DXGI_MODE_DESC1 mode = ConvertDisplayMode(devMode);
+-        // Fix up the DXGI_FORMAT to match what we were enumerating.
+-        mode.Format = EnumFormat;
+ 
+-        modeList.push_back(mode);
++      const uint32_t duoMaxH = getDuoDxgiMaxHeight();
++      if (duoMaxH > 0) {
++        if (devMode.height > duoMaxH)
++          continue;
++        wsi::WsiMode curCheck = { };
++        if (wsi::getCurrentDisplayMode(m_monitor, &curCheck) &&
++            curCheck.width > curCheck.height && devMode.height > devMode.width)
++          continue;
+       }
+-      
++
++      DXGI_MODE_DESC1 mode = ConvertDisplayMode(devMode);
++      // Fix up the DXGI_FORMAT to match what we were enumerating.
++      mode.Format = EnumFormat;
++      modeList.push_back(mode);
+       dstModeId += 1;
+     }
++
++    // DuoLinux: on rotated panels (e.g. 1080x1920 rotated left -> 1920x1080),
++    // XWayland's non-native modes are rotated into portrait, leaving no clean
++    // landscape modes <= DUO_DXGI_MAX_HEIGHT. Synthesize clean landscape modes
++    // matching the current monitor aspect ratio (plus standard 16:9 steps).
++    const uint32_t duoMaxH = getDuoDxgiMaxHeight();
++    if (duoMaxH > 0) {
++      wsi::WsiMode cur = { };
++      if (wsi::getCurrentDisplayMode(m_monitor, &cur) && cur.height > 0 && cur.width > 0) {
++        auto addVirtualMode = [&](uint32_t w, uint32_t h) {
++          if (h > duoMaxH || w < 320 || h < 240)
++            return;
++          wsi::WsiMode vm = cur;
++          vm.width = (w + 1u) & ~1u;
++          vm.height = (h + 1u) & ~1u;
++          DXGI_MODE_DESC1 d = ConvertDisplayMode(vm);
++          d.Format = EnumFormat;
++          for (const auto& ex : modeList) {
++            if (ex.Width == d.Width && ex.Height == d.Height &&
++                ex.RefreshRate.Numerator == d.RefreshRate.Numerator &&
++                ex.RefreshRate.Denominator == d.RefreshRate.Denominator)
++              return;
++          }
++          modeList.push_back(d);
++          dstModeId += 1;
++        };
++        if (cur.height > duoMaxH) {
++          uint32_t w = uint32_t((uint64_t(cur.width) * duoMaxH + cur.height / 2) / cur.height);
++          addVirtualMode(w, duoMaxH);
++        }
++        static const uint32_t kHeights[] = { 720, 675, 576, 540, 480, 360 };
++        for (uint32_t kh : kHeights) {
++          if (kh <= duoMaxH && kh <= cur.height) {
++            uint32_t w = uint32_t((uint64_t(cur.width) * kh + cur.height / 2) / cur.height);
++            addVirtualMode(w, kh);
++          }
++        }
++      }
++    }
+     
+     // Sort display modes by width, height and refresh rate,
+     // in that order. Some games rely on correct ordering.
+diff --git a/src/dxgi/dxgi_swapchain.cpp b/src/dxgi/dxgi_swapchain.cpp
+index b7d0f76..296949c 100644
+--- a/src/dxgi/dxgi_swapchain.cpp
++++ b/src/dxgi/dxgi_swapchain.cpp
+@@ -874,8 +874,21 @@ namespace dxvk {
+     if (!selectedMode.RefreshRate.Denominator)
+       selectedMode.RefreshRate.Denominator = 1;
+ 
+-    if (!wsi::setWindowMode(outputDesc.Monitor, m_window, &m_windowState, ConvertDisplayMode(selectedMode)))
+-      return DXGI_ERROR_NOT_CURRENTLY_AVAILABLE;
++    std::string duoMaxHStr = env::getEnvVar("DUO_DXGI_MAX_HEIGHT");
++    int duoMaxH = duoMaxHStr.empty() ? 0 : std::atoi(duoMaxHStr.c_str());
++    if (duoMaxH >= 240 && duoMaxH <= 2160) {
++      Logger::warn(str::format("DXGI: DUO_DXGI_MAX_HEIGHT=", duoMaxH,
++        " active — keeping native desktop mode and scaling ", selectedMode.Width, "x", selectedMode.Height, " full-bleed"));
++    } else if (!wsi::setWindowMode(outputDesc.Monitor, m_window, &m_windowState, ConvertDisplayMode(selectedMode))) {
++      wsi::WsiMode curMode = { };
++      if (wsi::getCurrentDisplayMode(outputDesc.Monitor, &curMode) &&
++          curMode.width >= selectedMode.Width && curMode.height >= selectedMode.Height) {
++        Logger::warn(str::format("DXGI: setWindowMode(", selectedMode.Width, "x", selectedMode.Height,
++          ") unavailable on compositor; scaling full-bleed onto ", curMode.width, "x", curMode.height));
++      } else {
++        return DXGI_ERROR_NOT_CURRENTLY_AVAILABLE;
++      }
++    }
+ 
+     DXGI_VK_MONITOR_DATA* monitorData = nullptr;
+ 
+-- 
+2.53.0
+
