@@ -1,0 +1,161 @@
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index b881e4f..2d00702 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -234,6 +234,13 @@ struct fd_dev_info {
+ 
+       bool supports_double_threadsize;
+ 
++      /* On a6xx_gen1_low (e.g. Adreno 610), compute shaders always write
++       * THREAD128 to SP_CS_CNTL_0/SP_CS_WGE_CNTL and take their real wave
++       * threadsize from SP_PS_WAVE_CNTL, even when fragment shaders safely
++       * enable supports_double_threadsize (THREAD128).
++       */
++      bool cs_threadsize_via_ps_wave_cntl;
++
+       /* Dual-wave dispatch replaces THREAD128 (supports_double_threadsize)
+        * on newer devices.
+        *
+diff --git a/src/freedreno/ir3/ir3.c b/src/freedreno/ir3/ir3.c
+index 3c7c5f5..5f60252 100644
+--- a/src/freedreno/ir3/ir3.c
++++ b/src/freedreno/ir3/ir3.c
+@@ -217,6 +217,9 @@ ir3_should_double_threadsize(struct ir3_shader_variant *v, unsigned regs_count)
+    switch (v->type) {
+    case MESA_SHADER_KERNEL:
+    case MESA_SHADER_COMPUTE:
++      if (compiler->info->props.cs_threadsize_via_ps_wave_cntl)
++         return false;
++      FALLTHROUGH;
+    case MESA_SHADER_FRAGMENT: {
+       /* One of the limits on maximum waves of the shader running in parallel is
+        * the register count used in the shader compared to the hardware's
+diff --git a/src/freedreno/ir3/ir3_compiler.c b/src/freedreno/ir3/ir3_compiler.c
+index 57004c6..bc91885 100644
+--- a/src/freedreno/ir3/ir3_compiler.c
++++ b/src/freedreno/ir3/ir3_compiler.c
+@@ -417,7 +417,8 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
+          compiler->nir_options.max_workgroup_count[2] = 65535;
+       compiler->nir_options.max_workgroup_invocations =
+          dev_info->threadsize_base * dev_info->max_waves;
+-      if ((compiler->gen >= 6) && dev_info->props.supports_double_threadsize)
++      if ((compiler->gen >= 6) && dev_info->props.supports_double_threadsize &&
++          !dev_info->props.cs_threadsize_via_ps_wave_cntl)
+          compiler->nir_options.max_workgroup_invocations *= 2;
+ 
+       compiler->max_variable_workgroup_size =
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+index 0328f03..dfd35b5 100644
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -2293,7 +2293,8 @@ tu6_emit_xs(struct tu_crb &crb,
+       break;
+ 
+    case MESA_SHADER_COMPUTE:
+-      thrsz = device->physical_device->info->props.supports_double_threadsize
++      thrsz = (device->physical_device->info->props.supports_double_threadsize &&
++               !device->physical_device->info->props.cs_threadsize_via_ps_wave_cntl)
+                  ? thrsz
+                  : THREAD128;
+       crb.add(A6XX_SP_CS_CNTL_0(.halfregfootprint = xs->info.max_half_reg + 1,
+@@ -2476,9 +2477,11 @@ tu6_emit_cs_config(struct tu_cs *cs,
+     * A6XX_SP_PS_WAVE_CNTL_THREADSIZE instead of A6XX_SP_CS_WGE_CNTL_THREADSIZE
+     * which is always set to THREAD128.
+     */
++   bool cs_ps_wave_cntl =
++      !cs->device->physical_device->info->props.supports_double_threadsize ||
++      cs->device->physical_device->info->props.cs_threadsize_via_ps_wave_cntl;
+    enum a6xx_threadsize thrsz = v->info.double_threadsize ? THREAD128 : THREAD64;
+-   enum a6xx_threadsize thrsz_cs = cs->device->physical_device->info->props
+-      .supports_double_threadsize ? thrsz : THREAD128;
++   enum a6xx_threadsize thrsz_cs = cs_ps_wave_cntl ? THREAD128 : thrsz;
+    if (CHIP == A6XX) {
+       crb.add(SP_CS_CONST_CONFIG_0(CHIP, .wgidconstid = work_group_id,
+                                         .wgsizeconstid = regid(63, 0),
+@@ -2487,7 +2490,7 @@ tu6_emit_cs_config(struct tu_cs *cs,
+       crb.add(SP_CS_WGE_CNTL(CHIP, .linearlocalidregid = regid(63, 0),
+                                   .threadsize = thrsz_cs));
+ 
+-      if (!cs->device->physical_device->info->props.supports_double_threadsize) {
++      if (cs_ps_wave_cntl) {
+          crb.add(SP_PS_WAVE_CNTL(CHIP, .threadsize = thrsz));
+       }
+ 
+diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_compute.cc b/src/gallium/drivers/freedreno/a6xx/fd6_compute.cc
+index 59d7b9c..cf3e5ed 100644
+--- a/src/gallium/drivers/freedreno/a6xx/fd6_compute.cc
++++ b/src/gallium/drivers/freedreno/a6xx/fd6_compute.cc
+@@ -34,9 +34,10 @@ cs_program_emit_local_size(struct fd_screen *screen, fd_crb &crb,
+     * A6XX_SP_PS_WAVE_CNTL_THREADSIZE instead of A6XX_SP_CS_WGE_CNTL_THREADSIZE
+     * which is always set to THREAD128.
+     */
++   bool cs_ps_wave_cntl = !screen->info->props.supports_double_threadsize ||
++                          screen->info->props.cs_threadsize_via_ps_wave_cntl;
+    enum a6xx_threadsize thrsz = v->info.double_threadsize ? THREAD128 : THREAD64;
+-   enum a6xx_threadsize thrsz_cs = screen->info->props
+-      .supports_double_threadsize ? thrsz : THREAD128;
++   enum a6xx_threadsize thrsz_cs = cs_ps_wave_cntl ? THREAD128 : thrsz;
+ 
+    if (CHIP >= A7XX) {
+       unsigned tile_height = (local_size[1] % 8 == 0)   ? 3
+@@ -97,9 +98,10 @@ cs_program_emit(struct fd_screen *screen, fd_crb &crb, struct ir3_shader_variant
+     * A6XX_SP_PS_WAVE_CNTL_THREADSIZE instead of A6XX_SP_CS_WGE_CNTL_THREADSIZE
+     * which is always set to THREAD128.
+     */
++   bool cs_ps_wave_cntl = !screen->info->props.supports_double_threadsize ||
++                          screen->info->props.cs_threadsize_via_ps_wave_cntl;
+    enum a6xx_threadsize thrsz = v->info.double_threadsize ? THREAD128 : THREAD64;
+-   enum a6xx_threadsize thrsz_cs = screen->info->props
+-      .supports_double_threadsize ? thrsz : THREAD128;
++   enum a6xx_threadsize thrsz_cs = cs_ps_wave_cntl ? THREAD128 : thrsz;
+ 
+    if (CHIP == A6XX) {
+       crb.add(SP_CS_CONST_CONFIG_0(CHIP,
+@@ -113,7 +115,7 @@ cs_program_emit(struct fd_screen *screen, fd_crb &crb, struct ir3_shader_variant
+          .threadsize = thrsz_cs,
+       ));
+ 
+-      if (!screen->info->props.supports_double_threadsize) {
++      if (cs_ps_wave_cntl) {
+          crb.add(SP_PS_WAVE_CNTL(CHIP, .threadsize = thrsz));
+       }
+ 
+@@ -343,7 +345,8 @@ fd6_get_compute_state_info(struct pipe_context *pctx, void *cso, struct pipe_com
+    cinfo->simd_sizes = threadsize_base;
+    cinfo->preferred_simd_size = threadsize_base;
+ 
+-   if (info->props.supports_double_threadsize && v->info.double_threadsize) {
++   if (info->props.supports_double_threadsize &&
++       !info->props.cs_threadsize_via_ps_wave_cntl && v->info.double_threadsize) {
+       cinfo->max_threads *= 2;
+       cinfo->simd_sizes *= 2;
+       cinfo->preferred_simd_size *= 2;
+diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_program.cc b/src/gallium/drivers/freedreno/a6xx/fd6_program.cc
+index 874a676..f35cb4e 100644
+--- a/src/gallium/drivers/freedreno/a6xx/fd6_program.cc
++++ b/src/gallium/drivers/freedreno/a6xx/fd6_program.cc
+@@ -224,7 +224,9 @@ emit_shader_regs(struct fd_screen *screen, fd_cs &cs, const struct ir3_shader_va
+          crb.add(SP_PS_VGS_CNTL(CHIP));
+       break;
+    case MESA_SHADER_COMPUTE:
+-      thrsz = screen->info->props.supports_double_threadsize ? thrsz : THREAD128;
++      thrsz = (screen->info->props.supports_double_threadsize &&
++               !screen->info->props.cs_threadsize_via_ps_wave_cntl)
++                 ? thrsz : THREAD128;
+       crb.add(A6XX_SP_CS_CNTL_0(
+          .halfregfootprint = so->info.max_half_reg + 1,
+          .fullregfootprint = so->info.max_reg + 1,
+diff --git a/src/gallium/drivers/freedreno/ir3/ir3_gallium.c b/src/gallium/drivers/freedreno/ir3/ir3_gallium.c
+index 700b364..ee4f9b2 100644
+--- a/src/gallium/drivers/freedreno/ir3/ir3_gallium.c
++++ b/src/gallium/drivers/freedreno/ir3/ir3_gallium.c
+@@ -270,7 +270,8 @@ ir3_shader_compute_state_create(struct pipe_context *pctx,
+    enum ir3_wavesize_option real_wavesize = IR3_SINGLE_OR_DOUBLE;
+ 
+    if (ctx->screen->gen >= 6) {
+-      if (!ctx->screen->info->props.supports_double_threadsize) {
++      if (!ctx->screen->info->props.supports_double_threadsize ||
++          ctx->screen->info->props.cs_threadsize_via_ps_wave_cntl) {
+          api_wavesize = IR3_SINGLE_ONLY;
+          real_wavesize = IR3_SINGLE_ONLY;
+       } else if (cso->ir_type != PIPE_SHADER_IR_NIR ||

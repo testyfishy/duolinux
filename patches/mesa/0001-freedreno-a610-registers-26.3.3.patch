@@ -1,0 +1,93 @@
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index 16f7a23..0218e7d 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -333,7 +333,6 @@ a6xx_gen1_low_raw_magic_regs = [
+ 
+ add_gpus([
+         GPUId(605), # TODO: Test it, based only on libwrapfake dumps
+-        GPUId(610),
+     ], A6xxGPUInfo(
+         CHIP.A6XX,
+         [a6xx_base, a6xx_gen1_low],
+@@ -352,6 +351,80 @@ add_gpus([
+         raw_magic_regs = a6xx_gen1_low_raw_magic_regs,
+     ))
+ 
++# Adreno 610: values the stock Android 14 blob writes in its context init on
++# SM6115/SM6125. UCHE_CLIENT_PF is left to the kernel, which sets it for its
++# fault handler. RB_RBP_CNTL (0x8e01) and RB_DBG_ECO_CNTL (0x8e04) are
++# preserved from a6xx_gen1_low_raw_magic_regs in Mesa 26.3+.
++a610_raw_magic_regs = [
++        [A6XXRegs.REG_A6XX_PC_MODE_CNTL, 0xf],
++        [A6XXRegs.REG_A6XX_PC_POWER_CNTL, 0],
++        [A6XXRegs.REG_A6XX_VFD_POWER_CNTL, 0],
++        [A6XXRegs.REG_A6XX_TPL1_DBG_ECO_CNTL, 0x00008000],
++        [A6XXRegs.REG_A6XX_GRAS_DBG_ECO_CNTL, 0],
++        [A6XXRegs.REG_A6XX_SP_CHICKEN_BITS, 0x00000400],
++        [A6XXRegs.REG_A6XX_SP_DBG_ECO_CNTL, 0],
++        [A6XXRegs.REG_A6XX_HLSQ_DBG_ECO_CNTL, 0],
++        [A6XXRegs.REG_A6XX_VPC_DBG_ECO_CNTL, 0],
++        [A6XXRegs.REG_A6XX_UCHE_UNKNOWN_0E12, 0x10000001],
++        [A6XXRegs.REG_A6XX_RB_RBP_CNTL, 0x1],
++        [A6XXRegs.REG_A6XX_RB_DBG_ECO_CNTL, 0x04100000],
++        [A6XXRegs.REG_A7XX_UCHE_UNKNOWN_0E11, 0],
++        [A6XXRegs.REG_A7XX_VFD_DBG_ECO_CNTL, 0],
++        [A6XXRegs.REG_A7XX_RB_UNKNOWN_8E09, 0x00000004],
++
++        [A6XXRegs.REG_A7XX_SP_UNKNOWN_0CE2,   0],
++        [A6XXRegs.REG_A7XX_SP_UNKNOWN_0CE2+1, 0],
++        [A6XXRegs.REG_A7XX_SP_UNKNOWN_0CE4,   0],
++        [A6XXRegs.REG_A7XX_SP_UNKNOWN_0CE4+1, 0],
++        [A6XXRegs.REG_A7XX_SP_UNKNOWN_0CE6,   0],
++        [A6XXRegs.REG_A7XX_SP_UNKNOWN_0CE6+1, 0],
++
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A00,   0],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A00+1, 0],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A00+2, 0],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A00+3, 0],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A00+4, 0],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A00+5, 0],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A10,   0xfc00fc00],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A10+1, 0xfc00fc00],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A10+2, 0xfc00fc00],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A10+3, 0xfc00fc00],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A10+4, 0xfc00fc00],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A10+5, 0xfc00fc00],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A20,   0],
++        [A6XXRegs.REG_A6XX_RB_UNKNOWN_8A30,   0],
++    ]
++
++add_gpus([
++        GPUId(610),
++    ], A6xxGPUInfo(
++        CHIP.A6XX,
++        # The blob tiles R8 without UBWC, and 8bpp UBWC produces garbled
++        # textures in GL on Adreno 610. Live SM6125 silicon probing verified
++        # 16-bit storage (107.2/115.6 GFLOPS FP16) and fragment double-size
++        # waves (THREAD128) with 0 faults when preserving A610's compute
++        # SP_PS_WAVE_CNTL quirk (see 0003-freedreno-a610-cs-wave-cntl-quirk).
++        [a6xx_base, a6xx_gen1_low,
++         GPUProps(prim_alloc_threshold = 0x3,
++                  has_8bpp_ubwc = False,
++                  storage_16bit = True,
++                  supports_double_threadsize = True,
++                  cs_threadsize_via_ps_wave_cntl = True)],
++        num_ccu = 1,
++        tile_align_w = 32,
++        tile_align_h = 16,
++        tile_max_w = 1024,
++        tile_max_h = 1024,
++        num_vsc_pipes = 16,
++        cs_shared_mem_size = 16 * 1024,
++        wave_granularity = 1,
++        fibers_per_sp = 128 * 16,
++        highest_bank_bit = 14,
++        ubwc_swizzle = 0x7,
++        macrotile_mode = 0,
++        raw_magic_regs = a610_raw_magic_regs,
++    ))
++
+ add_gpus([
+         GPUId(608),
+         GPUId(612),

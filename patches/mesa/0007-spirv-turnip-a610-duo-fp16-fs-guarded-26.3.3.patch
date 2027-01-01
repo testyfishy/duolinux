@@ -1,0 +1,135 @@
+diff --git a/src/compiler/spirv/vtn_alu.c b/src/compiler/spirv/vtn_alu.c
+index 2c61e28..e0cf6f3 100644
+--- a/src/compiler/spirv/vtn_alu.c
++++ b/src/compiler/spirv/vtn_alu.c
+@@ -518,13 +518,45 @@ handle_conversion_opts(struct vtn_builder *b, UNUSED struct vtn_value *val,
+    }
+ }
+ 
++static bool
++duo_tu_fp16_fs_enabled(void)
++{
++   static int cached = -1;
++   if (cached < 0) {
++      const char *e = getenv("DUO_TU_FP16_FS");
++      cached = (e && e[0] != '\0' && e[0] != '0') ? 1 : 0;
++   }
++   return cached == 1;
++}
++
+ static bool
+ vtn_alu_op_mediump_16bit(struct vtn_builder *b, SpvOp opcode, struct vtn_value *dest_val)
+ {
+-   if (!b->options->mediump_16bit_alu ||
+-       !vtn_has_decoration(b, dest_val, SpvDecorationRelaxedPrecision))
++   if (!b->options->mediump_16bit_alu)
+       return false;
+ 
++   if (!vtn_has_decoration(b, dest_val, SpvDecorationRelaxedPrecision)) {
++      if (duo_tu_fp16_fs_enabled() &&
++          b->shader->info.stage == MESA_SHADER_FRAGMENT &&
++          dest_val && dest_val->type && dest_val->type->type &&
++          glsl_get_base_type(dest_val->type->type) == GLSL_TYPE_FLOAT) {
++         switch (opcode) {
++         case SpvOpFAdd:
++         case SpvOpFSub:
++         case SpvOpFMul:
++         case SpvOpFNegate:
++         case SpvOpVectorTimesScalar:
++         case SpvOpVectorTimesMatrix:
++         case SpvOpMatrixTimesVector:
++         case SpvOpDot:
++            return true;
++         default:
++            return false;
++         }
++      }
++      return false;
++   }
++
+    switch (opcode) {
+    case SpvOpDPdx:
+    case SpvOpDPdy:
+@@ -766,7 +798,42 @@ vtn_handle_alu(struct vtn_builder *b, SpvOp opcode,
+    struct vtn_ssa_value *vtn_src[4] = { NULL, };
+    for (unsigned i = 0; i < num_inputs; i++) {
+       vtn_src[i] = vtn_ssa_value(b, w[i + 3]);
+-      if (mediump_16bit)
++   }
++   if (mediump_16bit && !vtn_has_decoration(b, dest_val, SpvDecorationRelaxedPrecision)) {
++      for (unsigned i = 0; i < num_inputs; i++) {
++         if (!vtn_src[i] || !vtn_src[i]->def)
++            continue;
++         nir_def *d = vtn_src[i]->def;
++         nir_instr *pi = nir_def_instr(d);
++         if (pi->type == nir_instr_type_load_const) {
++            nir_load_const_instr *lc = nir_instr_as_load_const(pi);
++            if (lc->def.bit_size == 32) {
++               for (unsigned c = 0; c < lc->def.num_components; c++) {
++                  float fv = fabsf(lc->value[c].f32);
++                  if (fv > 512.0f || (fv > 0.0f && fv < 1e-4f)) {
++                     mediump_16bit = false;
++                     break;
++                  }
++               }
++            }
++         } else if (pi->type == nir_instr_type_alu) {
++            nir_alu_instr *ai = nir_instr_as_alu(pi);
++            if (ai->op == nir_op_i2f32 || ai->op == nir_op_u2f32)
++               mediump_16bit = false;
++         } else if (pi->type == nir_instr_type_intrinsic) {
++            nir_intrinsic_instr *ii = nir_instr_as_intrinsic(pi);
++            if (ii->intrinsic == nir_intrinsic_load_frag_coord ||
++                ii->intrinsic == nir_intrinsic_load_deref) {
++               if (nir_def_is_frag_coord_z(d))
++                  mediump_16bit = false;
++            }
++         }
++         if (!mediump_16bit)
++            break;
++      }
++   }
++   if (mediump_16bit) {
++      for (unsigned i = 0; i < num_inputs; i++)
+          vtn_src[i] = vtn_mediump_downconvert_value(b, vtn_src[i]);
+    }
+ 
+diff --git a/src/compiler/spirv/vtn_glsl450.c b/src/compiler/spirv/vtn_glsl450.c
+index 80adcaf..ca4d52e 100644
+--- a/src/compiler/spirv/vtn_glsl450.c
++++ b/src/compiler/spirv/vtn_glsl450.c
+@@ -240,6 +240,34 @@ handle_glsl450_alu(struct vtn_builder *b, enum GLSLstd450 entrypoint,
+    default:
+       mediump_16bit = b->options->mediump_16bit_alu &&
+                       vtn_has_decoration(b, dest_val, SpvDecorationRelaxedPrecision);
++      if (!mediump_16bit && b->options->mediump_16bit_alu &&
++          b->shader->info.stage == MESA_SHADER_FRAGMENT &&
++          glsl_get_base_type(dest_type) == GLSL_TYPE_FLOAT) {
++         static int duo_fp16_450 = -1;
++         if (duo_fp16_450 < 0) {
++            const char *e = getenv("DUO_TU_FP16_FS");
++            duo_fp16_450 = (e && e[0] != '\0' && e[0] != '0') ? 1 : 0;
++         }
++         if (duo_fp16_450 == 1) {
++            switch (entrypoint) {
++            case GLSLstd450FAbs:
++            case GLSLstd450FMin:
++            case GLSLstd450FMax:
++            case GLSLstd450FClamp:
++            case GLSLstd450FMix:
++            case GLSLstd450Fma:
++            case GLSLstd450Sqrt:
++            case GLSLstd450InverseSqrt:
++            case GLSLstd450Normalize:
++            case GLSLstd450Reflect:
++            case GLSLstd450SmoothStep:
++               mediump_16bit = true;
++               break;
++            default:
++               break;
++            }
++         }
++      }
+       break;
+    }
+ 

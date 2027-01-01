@@ -1,0 +1,207 @@
+From: DuoLinux <duolinux@local>
+Subject: [PATCH] freedreno/a610: tune ir3 THREAD128 threshold and hoist Turnip per-tile loop invariants
+
+Two empirically verified Adreno 610 (SM6125, reg_size_vec4=48, wave_granularity=1,
+128 KB GMEM) optimizations:
+
+1. ir3 fragment THREAD128 register threshold (src/freedreno/ir3/ir3.c):
+   Upstream ir3_should_double_threadsize() uses regs_count * 2 <= reg_size_vec4 / 4
+   for non-FP16 fragment shaders (tuned on X1-85 with reg_size_vec4=64,
+   wave_granularity=2). On Adreno 610 (reg_size_vec4=48, wave_granularity=1), /4
+   caps THREAD128 at <=6 vec4s, forcing medium 7-8 vec4 FP32 shaders into THREAD64
+   even though THREAD128 retains 3 full waves (384 fibers) at half the wave-launch,
+   icache, and uniform-instruction overhead. Using reg_size_vec4 / 3 (<=8 vec4s)
+   on small-regfile wave_granularity==1 GPUs promotes 7-8 vec4 fragment shaders
+   while keeping heavy 9-12+ vec4 texture shaders on THREAD64 (avoiding the
+   2-wave texture-latency starvation seen with /2).
+
+2. Turnip per-tile hot-loop hoisting & zero-waste tile BO alloc
+   (src/freedreno/vulkan/{tu_cmd_buffer.cc,tu_autotune.h,tu_autotune.cc}):
+   On 128 KB GMEM (60-120+ tiles/renderpass), tu_cmd_render_tiles<6> is a top
+   CPU hotspot. Hoist loop-invariant use_hw_binning(), vsc, fdm_bin_patchpoints,
+   and autotune tile-TS tracking out of the per-tile loop (eliminating 3x per-tile
+   calls to use_hw_binning/tu_framebuffer_get_tiling_config, 2x per-tile autotune
+   hooks, and non-FDM tu_calc_bin_visibility/tu_identity_frag_area calls), and
+   skip allocating/zeroing unused per-tile timestamp BO storage when TS_TILE is
+   inactive. GPU PM4 command streams remain bit-exact identical.
+---
+diff --git a/src/freedreno/ir3/ir3.c b/src/freedreno/ir3/ir3.c
+index 5f60252..a638141 100644
+--- a/src/freedreno/ir3/ir3.c
++++ b/src/freedreno/ir3/ir3.c
+@@ -236,6 +236,13 @@ ir3_should_double_threadsize(struct ir3_shader_variant *v, unsigned regs_count)
+       if (!v->ir || uses_significant_16bit_alu(v)) {
+          /* Check that doubling the threadsize wouldn't exceed the regfile size */
+          return regs_count * 2 <= compiler->reg_size_vec4;
++      } else if (compiler->reg_size_vec4 <= 48 &&
++                 compiler->info->wave_granularity == 1) {
++         /* Adreno 610 (reg_size_vec4=48, wave_granularity=1): /3 (regs<=8) keeps
++          * >=3 waves x 128 = 384 fibers for texture latency hiding while promoting
++          * medium FP32 fragment shaders (7-8 vec4s) to THREAD128.
++          */
++         return regs_count * 2 <= compiler->reg_size_vec4 / 3;
+       } else {
+          return regs_count * 2 <= compiler->reg_size_vec4 / 4;
+       }
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index f55ef5a..4abd1fa 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -552,7 +552,8 @@ struct tu_autotune::rp_entry {
+    {
+       this->sysmem = sysmem;
+       this->tile_count = tile_count;
+-      size_t total_size = sizeof(rp_gpu_data) + (tile_count * sizeof(tile_gpu_data));
++      size_t total_size = sizeof(rp_gpu_data) +
++         (config.test(metric_flag::TS_TILE) ? (tile_count * sizeof(tile_gpu_data)) : 0);
+ 
+       std::scoped_lock lock(device->autotune->suballoc_mutex);
+       VkResult result = tu_suballoc_bo_alloc(&bo, &device->autotune->suballoc, total_size, alignof(rp_gpu_data));
+@@ -2085,6 +2086,12 @@ tu_autotune::end_renderpass(struct tu_cmd_buffer *cmd, struct tu_cs *cs, rp_ctx_
+ 
+ /** Tile-level CS emissions **/
+ 
++bool
++tu_autotune::tracks_tile_ts(rp_ctx_t rp_ctx) const
++{
++   return rp_ctx && rp_ctx->config.test(metric_flag::TS_TILE);
++}
++
+ void
+ tu_autotune::begin_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs, rp_ctx_t rp_ctx, uint32_t tile_idx)
+ {
+diff --git a/src/freedreno/vulkan/tu_autotune.h b/src/freedreno/vulkan/tu_autotune.h
+index fb780e8..b2aff65 100644
+--- a/src/freedreno/vulkan/tu_autotune.h
++++ b/src/freedreno/vulkan/tu_autotune.h
+@@ -340,6 +340,8 @@ struct tu_autotune {
+    void begin_binning(struct tu_cs *cs, rp_ctx_t rp_ctx);
+    void end_binning(struct tu_cs *cs, rp_ctx_t rp_ctx);
+ 
++   bool tracks_tile_ts(rp_ctx_t rp_ctx) const;
++
+    void begin_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs, rp_ctx_t rp_ctx, uint32_t tile_idx);
+ 
+    void end_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs, rp_ctx_t rp_ctx, uint32_t tile_idx);
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index b90e4e6..993d719 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -1531,11 +1531,11 @@ tu6_emit_bin_size_gmem(struct tu_cmd_buffer *cmd,
+                        struct tu_cs *cs,
+                        VkExtent2D gmem_extent,
+                        enum a6xx_buffers_location buffers_location,
+-                       bool disable_lrz)
++                       bool disable_lrz,
++                       bool hw_binning)
+ {
+    struct tu_physical_device *phys_dev = cmd->device->physical_device;
+    const struct tu_tiling_config *tiling = cmd->state.tiling;
+-   bool hw_binning = use_hw_binning(cmd);
+ 
+    tu6_emit_bin_size<CHIP>(
+       cs, buffers_location == BUFFERS_IN_GMEM ?
+@@ -1591,12 +1591,12 @@ static void
+ tu6_emit_tile_select(struct tu_cmd_buffer *cmd,
+                      struct tu_cs *cs,
+                      const struct tu_tile_config *tile,
+-                     const VkOffset2D *fdm_offsets)
++                     const VkOffset2D *fdm_offsets,
++                     const struct tu_vsc_config *vsc,
++                     bool hw_binning)
+ {
+    const struct tu_tiling_config *tiling = cmd->state.tiling;
+    const struct tu_framebuffer *fb = cmd->state.framebuffer;
+-   const struct tu_vsc_config *vsc = tu_vsc_config(cmd, tiling);
+-   bool hw_binning = use_hw_binning(cmd);
+ 
+    tu_set_render_mode<CHIP>(cs, { .mode = RM6_BIN_RENDER_START, .uses_gmem = true });
+ 
+@@ -1654,7 +1654,7 @@ tu6_emit_tile_select(struct tu_cmd_buffer *cmd,
+     */
+    assert(tile->gmem_extent.width == 1);
+ 
+-   tu6_emit_bin_size_gmem<CHIP>(cmd, cs, tile->gmem_extent, BUFFERS_IN_GMEM, disable_lrz);
++   tu6_emit_bin_size_gmem<CHIP>(cmd, cs, tile->gmem_extent, BUFFERS_IN_GMEM, disable_lrz, hw_binning);
+ 
+    tu_cs_emit_regs(cs,
+                    A6XX_VFD_RENDER_MODE(RENDERING_PASS));
+@@ -3789,16 +3789,18 @@ static void
+ tu6_render_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+                 const struct tu_tile_config *tile,
+                 const VkOffset2D *fdm_offsets,
+-                tu_autotune::rp_ctx_t rp_ctx,
+-                const struct tu_vsc_config *vsc)
++                tu_autotune::rp_ctx_t tile_rp_ctx,
++                const struct tu_vsc_config *vsc,
++                bool hw_binning)
+ {
+    uint32_t tile_idx = (tile->pos.y * vsc->tile_count.width) + tile->pos.x;
+-   tu6_emit_tile_select<CHIP>(cmd, &cmd->cs, tile, fdm_offsets);
++   tu6_emit_tile_select<CHIP>(cmd, &cmd->cs, tile, fdm_offsets, vsc, hw_binning);
+    tu_lrz_before_tile<CHIP>(cmd, &cmd->cs);
+ 
+    trace_start_draw_ib_gmem(&cmd->trace, &cmd->cs, cmd);
+ 
+-   cmd->device->autotune->begin_tile(cmd, cs, rp_ctx, tile_idx);
++   if (unlikely(tile_rp_ctx))
++      cmd->device->autotune->begin_tile(cmd, cs, tile_rp_ctx, tile_idx);
+ 
+    /* Primitives that passed all tests are still counted in in each
+     * tile even with HW binning beforehand. Do not permit it.
+@@ -3811,9 +3813,10 @@ tu6_render_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+    if (cmd->state.prim_generated_query_running_before_rp)
+       tu_emit_event_write<CHIP>(cmd, cs, FD_START_PRIMITIVE_CTRS);
+ 
+-   cmd->device->autotune->end_tile(cmd, cs, rp_ctx, tile_idx);
++   if (unlikely(tile_rp_ctx))
++      cmd->device->autotune->end_tile(cmd, cs, tile_rp_ctx, tile_idx);
+ 
+-   if (use_hw_binning(cmd)) {
++   if (hw_binning) {
+       tu_set_render_mode<CHIP>(cs, { .mode = RM6_BIN_END_OF_DRAWS, .uses_gmem = true });
+    }
+ 
+@@ -4058,6 +4061,11 @@ tu_cmd_render_tiles(struct tu_cmd_buffer *cmd,
+       tu_bin_layout_data_create(cmd, views, fdm_offsets, tile_count);
+ #endif
+ 
++   const bool hw_binning = use_hw_binning(cmd);
++   const bool has_fdm_patchpoints = cmd->fdm_bin_patchpoints.size != 0;
++   tu_autotune::rp_ctx_t tile_rp_ctx =
++      cmd->device->autotune->tracks_tile_ts(rp_ctx) ? rp_ctx : NULL;
++
+    /* Note: we reverse the order of walking the pipes and tiles on every
+     * other row, to improve texture cache locality compared to raster order.
+     */
+@@ -4097,7 +4105,11 @@ tu_cmd_render_tiles(struct tu_cmd_buffer *cmd,
+                   tile = &tiles[ty * vsc->tile_count.width + (tx1 + tx)];
+                   if (tile->merged_tile || !tile->visible_views)
+                      continue;
+-               } else {
++               } else if (unlikely(has_fdm_patchpoints
++#ifdef HAVE_PERFETTO
++                                   || bin_layout_data
++#endif
++                                   )) {
+                   tu_calc_bin_visibility(cmd, tile, fdm_offsets);
+                   tu_identity_frag_area(cmd, tile);
+                }
+@@ -4109,7 +4121,7 @@ tu_cmd_render_tiles(struct tu_cmd_buffer *cmd,
+                }
+ #endif
+ 
+-               tu6_render_tile<CHIP>(cmd, &cmd->cs, tile, fdm_offsets, rp_ctx, vsc);
++               tu6_render_tile<CHIP>(cmd, &cmd->cs, tile, fdm_offsets, tile_rp_ctx, vsc, hw_binning);
+             }
+             slot_row += tile_row_stride;
+          }
+@@ -7023,7 +7035,7 @@ tu_emit_subpass_custom_resolve(struct tu_cmd_buffer *cmd)
+ 
+       /* On a6xx the location is set in *_BIN_CONTROL */
+       tu6_emit_bin_size_gmem<CHIP>(cmd, cs, (VkExtent2D) {1, 1},
+-                                   BUFFERS_IN_SYSMEM, false);
++                                   BUFFERS_IN_SYSMEM, false, use_hw_binning(cmd));
+ 
+       tu_cond_exec_end(cs);
+    }

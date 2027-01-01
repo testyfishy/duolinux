@@ -1,0 +1,734 @@
+From: DuoLinux <duolinux@local>
+Subject: [PATCH 0014] egl/wayland + freedreno/a6xx: global A6XX_2D hardware pre-rotated direct scanout
+
+Extends DuoLinux's Vulkan WSI 0004 A6XX_2D hardware pre-rotated direct scanout
+to Mesa's EGL/Wayland + Gallium Freedreno (a6xx) stack:
+  1. Adds a lightweight `duo_rotate` hint to `pipe_blit_info` and wires it into
+     `dri2_blit_image()` (`__BLIT_FLAG_DUO_ROTATE_90` / `270`) and `fd6_blitter.cc`
+     (`ROTATE_90` / `ROTATE_270` on the fixed-function A6XX_2D blitter, allowing
+     opaque void-alpha destinations such as BGRX8888/RGBX8888 without falling back
+     to 3D u_blitter shaders).
+  2. Probes rotated portrait wl_outputs (e.g. DSI-1 1080x1920 WL_OUTPUT_TRANSFORM_90)
+     on an isolated wl_display_connect(NULL) in `platform_wayland.c`.
+  3. Activates transparently during Game Mode (`/run/duo-gamemode/refcount > 0`,
+     or forced via `DUO_EGL_PREROTATE=1`, disabled via `DUO_EGL_PREROTATE=0`;
+     never touches desktop shells or 4:3 DP-1 windows) for landscape fullscreen-aspect
+     surfaces, blitting via A6XX_2D into transposed opaque UBWC scanout buffers
+     (`XR24`/`XB24`) with `wl_surface_set_buffer_transform`, opaque region, 5-buffer
+     swapchain ring, and refcounted RAII KWin NightLight D-Bus inhibit.
+
+Verified live on Retroid Pocket Duo Lite (SM6125 / Adreno 610):
+  - NFSU2 --cap60: KWin GPU 7.20% -> 0.47-0.49% (-93.2% KWin, -23.5% total GPU),
+    plane[47] AR30 1080x1920 -> XR24 UBWC QSEED3 675x1200 direct scanout,
+    54.8 FPS Max peak, -0.3 W USB power, 0 GPU/SMMU faults, Visual QA PASS.
+
+--- a/include/GL/internal/dri_interface.h
++++ b/include/GL/internal/dri_interface.h
+@@ -1418,6 +1418,8 @@
+ 
+ #define __BLIT_FLAG_FLUSH		0x0001
+ #define __BLIT_FLAG_FINISH		0x0002
++#define __BLIT_FLAG_DUO_ROTATE_90	0x0100
++#define __BLIT_FLAG_DUO_ROTATE_270	0x0200
+ 
+ /**
+  * Flags for createImageFromDmaBufs3 and createImageFromFds2
+--- a/src/gallium/include/pipe/p_state.h
++++ b/src/gallium/include/pipe/p_state.h
+@@ -943,6 +943,8 @@
+    bool render_condition_enable; /**< whether the blit should honor the
+                                  current render condition */
+    bool alpha_blend; /* dst.rgb = src.rgb * src.a + dst.rgb * (1 - src.a) */
++   /* DuoLinux 0014: 0=none, 1=A6XX ROTATE_90 (CW), 2=A6XX ROTATE_270 (CW) */
++   uint8_t duo_rotate;
+ };
+ 
+ /**
+--- a/src/gallium/drivers/freedreno/a6xx/fd6_blitter.cc
++++ b/src/gallium/drivers/freedreno/a6xx/fd6_blitter.cc
+@@ -248,6 +248,8 @@
+ 
+    if (!is_yuv_blit && (info->mask & PIPE_MASK_RGBA)) {
+       for (int i = 0; i < common_channels; i++) {
++         if (info->duo_rotate && dst_desc->channel[i].type == UTIL_FORMAT_TYPE_VOID)
++            continue;
+          fail_if(memcmp(&src_desc->channel[i], &dst_desc->channel[i],
+                         sizeof(src_desc->channel[0])));
+       }
+@@ -783,6 +785,10 @@
+    bool mirror_y = (sy2 < sy1) != (dy2 < dy1);
+ 
+    enum a6xx_rotation rotate = rotates[mirror_y][mirror_x];
++   if (info->duo_rotate == 1)
++      rotate = ROTATE_90;
++   else if (info->duo_rotate == 2)
++      rotate = ROTATE_270;
+ 
+    fd_ncrb<CHIP> ncrb(cs, 13);
+ 
+--- a/src/gallium/frontends/dri/dri2.c
++++ b/src/gallium/frontends/dri/dri2.c
+@@ -1476,14 +1476,22 @@
+    blit.src.box.depth = 1;
+    blit.src.format = src->texture->format;
+    blit.mask = PIPE_MASK_RGBA;
+-   blit.filter = PIPE_TEX_FILTER_NEAREST;
++   if (flush_flag & 0x0100 /* __BLIT_FLAG_DUO_ROTATE_90 */)
++      blit.duo_rotate = 1;
++   else if (flush_flag & 0x0200 /* __BLIT_FLAG_DUO_ROTATE_270 */)
++      blit.duo_rotate = 2;
++   if (blit.duo_rotate != 0 && (dstwidth != srcheight || dstheight != srcwidth))
++      blit.filter = PIPE_TEX_FILTER_LINEAR;
++   else
++      blit.filter = PIPE_TEX_FILTER_NEAREST;
+ 
+    pipe->blit(pipe, &blit);
+ 
+-   if (flush_flag == __BLIT_FLAG_FLUSH) {
++   int base_flush = flush_flag & 0x00ff;
++   if (base_flush == __BLIT_FLAG_FLUSH) {
+       pipe->flush_resource(pipe, dst->texture);
+       st_context_flush(ctx->st, 0, NULL, NULL, NULL);
+-   } else if (flush_flag == __BLIT_FLAG_FINISH) {
++   } else if (base_flush == __BLIT_FLAG_FINISH) {
+       screen = ctx->screen->base.screen;
+       pipe->flush_resource(pipe, dst->texture);
+       st_context_flush(ctx->st, 0, &fence, NULL, NULL);
+--- a/src/egl/drivers/dri2/egl_dri2.h
++++ b/src/egl/drivers/dri2/egl_dri2.h
+@@ -283,6 +283,13 @@
+    dev_t display_device_dev;
+    bool is_render_node;
+    clockid_t presentation_clock_id;
++   /* DuoLinux 0014: EGL Wayland A6XX_2D pre-rotate direct scanout */
++   struct wl_compositor *duo_wl_compositor;
++   struct wl_region *duo_opaque_region;
++   int32_t duo_rot_transform;
++   uint32_t duo_rot_phys_w;
++   uint32_t duo_rot_phys_h;
++   bool duo_rot_probed;
+ #endif
+ 
+ #ifdef HAVE_ANDROID_PLATFORM
+@@ -328,6 +335,9 @@
+    int format;
+    bool resized;
+    bool received_dmabuf_feedback;
++   int32_t duo_prerotate_wl_transform;
++   bool duo_prerotate_had_transform;
++   bool duo_prerotate_nl_inhibited;
+ #endif
+ 
+ #ifdef HAVE_DRM_PLATFORM
+@@ -343,6 +353,8 @@
+       struct dri_image *dri_image;
+       /* for is_different_gpu case. NULL else */
+       struct dri_image *linear_copy;
++      /* DuoLinux 0014: transposed opaque UBWC scanout buffer */
++      struct dri_image *prerotate_image;
+       /* for swrast */
+       void *data;
+       int data_size;
+@@ -352,7 +364,7 @@
+ #endif
+       bool locked;
+       int age;
+-   } color_buffers[4], *back, *current;
++   } color_buffers[5], *back, *current;
+ #endif
+ 
+ #ifdef HAVE_ANDROID_PLATFORM
+--- a/src/egl/drivers/dri2/platform_wayland.c
++++ b/src/egl/drivers/dri2/platform_wayland.c
+@@ -28,6 +28,8 @@
+  */
+ 
+ #include <dlfcn.h>
++#include <pthread.h>
++#include <stdio.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <limits.h>
+@@ -219,6 +221,413 @@
+    return dri2_wl_visual_idx_from_pipe_format(gl_config->color_format);
+ }
+ 
++
++/* =========================================================================
++ * DuoLinux 0014: Global EGL/Wayland Adreno A6XX_2D Pre-Rotate Direct Scanout
++ * ========================================================================= */
++
++#ifndef __BLIT_FLAG_FLUSH
++#define __BLIT_FLAG_FLUSH          0x0001
++#endif
++#ifndef __BLIT_FLAG_DUO_ROTATE_90
++#define __BLIT_FLAG_DUO_ROTATE_90  0x0100
++#define __BLIT_FLAG_DUO_ROTATE_270 0x0200
++#endif
++
++typedef struct DBusConnection DBusConnection;
++typedef struct DBusMessage DBusMessage;
++typedef struct DBusError {
++   const char *name;
++   const char *message;
++   unsigned int dummy1 : 1;
++   unsigned int dummy2 : 1;
++   unsigned int dummy3 : 1;
++   unsigned int dummy4 : 1;
++   unsigned int dummy5 : 1;
++   void *padding1;
++} DBusError;
++
++static pthread_mutex_t duo_egl_nl_mtx = PTHREAD_MUTEX_INITIALIZER;
++static int duo_egl_nl_refs = 0;
++static uint32_t duo_egl_nl_cookie = 0;
++static bool duo_egl_nl_has_cookie = false;
++static void *duo_egl_dbus_handle = NULL;
++static DBusConnection *duo_egl_dbus_conn = NULL;
++static bool duo_egl_nl_atexit_reg = false;
++
++static void
++duo_egl_nl_send_uninhibit_locked(void)
++{
++   if (!duo_egl_nl_has_cookie || !duo_egl_dbus_handle || !duo_egl_dbus_conn)
++      return;
++
++   typedef DBusMessage *(*fn_new_call)(const char *, const char *, const char *, const char *);
++   typedef int (*fn_append)(DBusMessage *, int, ...);
++   typedef int (*fn_send)(DBusConnection *, DBusMessage *, uint32_t *);
++   typedef void (*fn_flush)(DBusConnection *);
++   typedef void (*fn_unref)(DBusMessage *);
++
++   fn_new_call p_new_call = (fn_new_call)dlsym(duo_egl_dbus_handle, "dbus_message_new_method_call");
++   fn_append p_append = (fn_append)dlsym(duo_egl_dbus_handle, "dbus_message_append_args");
++   fn_send p_send = (fn_send)dlsym(duo_egl_dbus_handle, "dbus_connection_send");
++   fn_flush p_flush = (fn_flush)dlsym(duo_egl_dbus_handle, "dbus_connection_flush");
++   fn_unref p_unref = (fn_unref)dlsym(duo_egl_dbus_handle, "dbus_message_unref");
++
++   if (p_new_call && p_append && p_send && p_flush && p_unref) {
++      DBusMessage *msg = p_new_call("org.kde.KWin.NightLight",
++                                    "/org/kde/KWin/NightLight",
++                                    "org.kde.KWin.NightLight",
++                                    "uninhibit");
++      if (msg) {
++         uint32_t c = duo_egl_nl_cookie;
++         p_append(msg, (int)'u', &c, 0);
++         p_send(duo_egl_dbus_conn, msg, NULL);
++         p_flush(duo_egl_dbus_conn);
++         p_unref(msg);
++      }
++   }
++   duo_egl_nl_has_cookie = false;
++   duo_egl_nl_cookie = 0;
++}
++
++static void
++duo_egl_nl_atexit(void)
++{
++   pthread_mutex_lock(&duo_egl_nl_mtx);
++   duo_egl_nl_refs = 0;
++   duo_egl_nl_send_uninhibit_locked();
++   pthread_mutex_unlock(&duo_egl_nl_mtx);
++}
++
++static void
++duo_egl_nightlight_ref(void)
++{
++   const char *env = getenv("DUO_EGL_NIGHTLIGHT_INHIBIT");
++   if (env && env[0] == '0')
++      return;
++
++   pthread_mutex_lock(&duo_egl_nl_mtx);
++   duo_egl_nl_refs++;
++   if (duo_egl_nl_refs == 1 && !duo_egl_nl_has_cookie) {
++      if (!duo_egl_dbus_handle)
++         duo_egl_dbus_handle = dlopen("libdbus-1.so.3", RTLD_LAZY | RTLD_LOCAL);
++      if (duo_egl_dbus_handle) {
++         typedef void (*fn_err_init)(DBusError *);
++         typedef void (*fn_err_free)(DBusError *);
++         typedef DBusConnection *(*fn_bus_get)(int, DBusError *);
++         typedef DBusMessage *(*fn_new_call)(const char *, const char *, const char *, const char *);
++         typedef DBusMessage *(*fn_send_reply)(DBusConnection *, DBusMessage *, int, DBusError *);
++         typedef int (*fn_get_args)(DBusMessage *, DBusError *, int, ...);
++         typedef void (*fn_unref)(DBusMessage *);
++
++         fn_err_init p_err_init = (fn_err_init)dlsym(duo_egl_dbus_handle, "dbus_error_init");
++         fn_err_free p_err_free = (fn_err_free)dlsym(duo_egl_dbus_handle, "dbus_error_free");
++         fn_bus_get p_bus_get = (fn_bus_get)dlsym(duo_egl_dbus_handle, "dbus_bus_get");
++         fn_new_call p_new_call = (fn_new_call)dlsym(duo_egl_dbus_handle, "dbus_message_new_method_call");
++         fn_send_reply p_send_reply = (fn_send_reply)dlsym(duo_egl_dbus_handle, "dbus_connection_send_with_reply_and_block");
++         fn_get_args p_get_args = (fn_get_args)dlsym(duo_egl_dbus_handle, "dbus_message_get_args");
++         fn_unref p_unref = (fn_unref)dlsym(duo_egl_dbus_handle, "dbus_message_unref");
++
++         if (p_err_init && p_err_free && p_bus_get && p_new_call &&
++             p_send_reply && p_get_args && p_unref) {
++            DBusError err;
++            p_err_init(&err);
++            if (!duo_egl_dbus_conn)
++               duo_egl_dbus_conn = p_bus_get(0 /* DBUS_BUS_SESSION */, &err);
++            if (duo_egl_dbus_conn && !err.name) {
++               DBusMessage *msg = p_new_call("org.kde.KWin.NightLight",
++                                             "/org/kde/KWin/NightLight",
++                                             "org.kde.KWin.NightLight",
++                                             "inhibit");
++               if (msg) {
++                  DBusMessage *reply = p_send_reply(duo_egl_dbus_conn, msg, 150, &err);
++                  p_unref(msg);
++                  if (reply) {
++                     uint32_t cookie = 0;
++                     if (p_get_args(reply, &err, (int)'u', &cookie, 0) && cookie != 0) {
++                        duo_egl_nl_cookie = cookie;
++                        duo_egl_nl_has_cookie = true;
++                        if (!duo_egl_nl_atexit_reg) {
++                           atexit(duo_egl_nl_atexit);
++                           duo_egl_nl_atexit_reg = true;
++                        }
++                     }
++                     p_unref(reply);
++                  }
++               }
++            }
++            p_err_free(&err);
++         }
++      }
++   }
++   pthread_mutex_unlock(&duo_egl_nl_mtx);
++}
++
++static void
++duo_egl_nightlight_unref(void)
++{
++   pthread_mutex_lock(&duo_egl_nl_mtx);
++   if (duo_egl_nl_refs > 0) {
++      duo_egl_nl_refs--;
++      if (duo_egl_nl_refs == 0)
++         duo_egl_nl_send_uninhibit_locked();
++   }
++   pthread_mutex_unlock(&duo_egl_nl_mtx);
++}
++
++struct duo_egl_out_entry {
++   struct wl_output *out;
++   int32_t transform;
++   int32_t phys_w;
++   int32_t phys_h;
++};
++
++struct duo_egl_out_probe {
++   struct duo_egl_out_entry entries[8];
++   uint32_t count;
++};
++
++static void
++duo_egl_out_geometry(void *data, struct wl_output *wl_output,
++                     int32_t x, int32_t y, int32_t phys_w, int32_t phys_h,
++                     int32_t subpixel, const char *make, const char *model,
++                     int32_t transform)
++{
++   struct duo_egl_out_entry *e = data;
++   e->transform = transform;
++}
++
++static void
++duo_egl_out_mode(void *data, struct wl_output *wl_output,
++                 uint32_t flags, int32_t width, int32_t height, int32_t refresh)
++{
++   struct duo_egl_out_entry *e = data;
++   if (flags & WL_OUTPUT_MODE_CURRENT) {
++      e->phys_w = width;
++      e->phys_h = height;
++   }
++}
++
++static void
++duo_egl_out_done(void *data, struct wl_output *wl_output)
++{
++}
++
++static void
++duo_egl_out_scale(void *data, struct wl_output *wl_output, int32_t factor)
++{
++}
++
++static const struct wl_output_listener duo_egl_out_listener = {
++   .geometry = duo_egl_out_geometry,
++   .mode = duo_egl_out_mode,
++   .done = duo_egl_out_done,
++   .scale = duo_egl_out_scale,
++};
++
++static void
++duo_egl_probe_reg_global(void *data, struct wl_registry *reg,
++                         uint32_t name, const char *iface, uint32_t ver)
++{
++   struct duo_egl_out_probe *p = data;
++   if (strcmp(iface, "wl_output") == 0 && p->count < ARRAY_SIZE(p->entries)) {
++      struct duo_egl_out_entry *e = &p->entries[p->count++];
++      memset(e, 0, sizeof(*e));
++      e->out = wl_registry_bind(reg, name, &wl_output_interface,
++                                ver < 2 ? ver : 2);
++      if (e->out)
++         wl_output_add_listener(e->out, &duo_egl_out_listener, e);
++   }
++}
++
++static void
++duo_egl_probe_reg_remove(void *data, struct wl_registry *reg, uint32_t name)
++{
++}
++
++static const struct wl_registry_listener duo_egl_probe_reg_listener = {
++   .global = duo_egl_probe_reg_global,
++   .global_remove = duo_egl_probe_reg_remove,
++};
++
++static void
++duo_egl_probe_rotated_output(struct dri2_egl_display *dri2_dpy)
++{
++   if (dri2_dpy->duo_rot_probed)
++      return;
++   dri2_dpy->duo_rot_probed = true;
++   dri2_dpy->duo_rot_transform = WL_OUTPUT_TRANSFORM_NORMAL;
++
++   const char *env = getenv("DUO_EGL_PREROTATE");
++   if (env && env[0] == '0')
++      return;
++
++   struct wl_display *probe_dpy = wl_display_connect(NULL);
++   if (!probe_dpy)
++      return;
++
++   struct duo_egl_out_probe probe;
++   memset(&probe, 0, sizeof(probe));
++
++   struct wl_registry *reg = wl_display_get_registry(probe_dpy);
++   if (reg) {
++      wl_registry_add_listener(reg, &duo_egl_probe_reg_listener, &probe);
++      wl_display_roundtrip(probe_dpy);
++      wl_display_roundtrip(probe_dpy);
++
++      int64_t best_px = 0;
++      for (uint32_t i = 0; i < probe.count; i++) {
++         struct duo_egl_out_entry *e = &probe.entries[i];
++         if ((e->transform == WL_OUTPUT_TRANSFORM_90 ||
++              e->transform == WL_OUTPUT_TRANSFORM_270) &&
++             e->phys_w > 0 && e->phys_h > 0 && e->phys_w < e->phys_h) {
++            int64_t px = (int64_t)e->phys_w * (int64_t)e->phys_h;
++            if (px > best_px) {
++               best_px = px;
++               dri2_dpy->duo_rot_transform = e->transform;
++               dri2_dpy->duo_rot_phys_w = (uint32_t)e->phys_w;
++               dri2_dpy->duo_rot_phys_h = (uint32_t)e->phys_h;
++            }
++         }
++         if (e->out)
++            wl_output_destroy(e->out);
++      }
++      wl_registry_destroy(reg);
++   }
++   wl_display_disconnect(probe_dpy);
++}
++
++static bool
++duo_egl_is_desktop_shell(void)
++{
++   FILE *f = fopen("/proc/self/comm", "r");
++   if (!f)
++      return false;
++   char buf[64] = { 0 };
++   size_t n = fread(buf, 1, sizeof(buf) - 1, f);
++   fclose(f);
++   if (n == 0)
++      return false;
++   while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
++      buf[--n] = '\0';
++   return strcmp(buf, "plasmashell") == 0 ||
++          strcmp(buf, "kwin_wayland") == 0 ||
++          strcmp(buf, "Xwayland") == 0 ||
++          strcmp(buf, "krunner") == 0 ||
++          strcmp(buf, "kded6") == 0 ||
++          strcmp(buf, "sddm-greeter") == 0 ||
++          strcmp(buf, "kscreenlocker_g") == 0;
++}
++
++static bool
++duo_egl_gamemode_active(void)
++{
++   FILE *f = fopen("/run/duo-gamemode/refcount", "r");
++   if (!f)
++      return false;
++   int rc = 0;
++   int ok = fscanf(f, "%d", &rc);
++   fclose(f);
++   return ok == 1 && rc > 0;
++}
++
++static enum pipe_format
++duo_egl_opaque_pipe_format(enum pipe_format fmt)
++{
++   switch (fmt) {
++   case PIPE_FORMAT_BGRA8888_UNORM:
++   case PIPE_FORMAT_BGRA8888_SRGB:
++      return PIPE_FORMAT_BGRX8888_UNORM;
++   case PIPE_FORMAT_RGBA8888_UNORM:
++   case PIPE_FORMAT_RGBA8888_SRGB:
++      return PIPE_FORMAT_RGBX8888_UNORM;
++   case PIPE_FORMAT_B10G10R10A2_UNORM:
++      return PIPE_FORMAT_B10G10R10X2_UNORM;
++   case PIPE_FORMAT_R10G10B10A2_UNORM:
++      return PIPE_FORMAT_R10G10B10X2_UNORM;
++   default:
++      return fmt;
++   }
++}
++
++static bool
++duo_egl_should_prerotate(struct dri2_egl_display *dri2_dpy,
++                         struct dri2_egl_surface *dri2_surf)
++{
++   const char *env = getenv("DUO_EGL_PREROTATE");
++   if (env && env[0] == '0')
++      return false;
++   const bool forced = (env && env[0] == '1');
++
++   if (dri2_dpy->fd_render_gpu != dri2_dpy->fd_display_gpu)
++      return false;
++   if (!dri2_surf->wl_win || dri2_surf->base.ProtectedContent)
++      return false;
++   if (dri2_dpy->duo_rot_transform != WL_OUTPUT_TRANSFORM_90 &&
++       dri2_dpy->duo_rot_transform != WL_OUTPUT_TRANSFORM_270)
++      return false;
++
++   if (!forced) {
++      if (duo_egl_is_desktop_shell())
++         return false;
++      if (!duo_egl_gamemode_active())
++         return false;
++   }
++
++   const uint32_t w = (uint32_t)dri2_surf->base.Width;
++   const uint32_t h = (uint32_t)dri2_surf->base.Height;
++   if (w <= h || w < 640 || h < 360)
++      return false;
++
++   const uint32_t log_w = dri2_dpy->duo_rot_phys_h;
++   const uint32_t log_h = dri2_dpy->duo_rot_phys_w;
++   if (log_w == 0 || log_h == 0)
++      return false;
++   if (w > log_w * 2 || h > log_h * 2)
++      return false;
++
++   const int64_t lhs = (int64_t)w * (int64_t)log_h;
++   const int64_t rhs = (int64_t)h * (int64_t)log_w;
++   const int64_t diff = lhs >= rhs ? (lhs - rhs) : (rhs - lhs);
++   if (diff * 50 > lhs)
++      return false;
++
++   return true;
++}
++
++static struct dri_image *
++duo_egl_create_prerotate_image(struct dri2_egl_display *dri2_dpy,
++                               struct dri2_egl_surface *dri2_surf,
++                               enum pipe_format render_pipe_format,
++                               uint32_t use_flags)
++{
++   enum pipe_format scan_fmt = duo_egl_opaque_pipe_format(render_pipe_format);
++   int vis_idx = dri2_wl_visual_idx_from_pipe_format(scan_fmt);
++   if (vis_idx < 0)
++      vis_idx = dri2_wl_visual_idx_from_pipe_format(render_pipe_format);
++
++   const uint64_t *modifiers = NULL;
++   unsigned int num_modifiers = 0;
++   if (vis_idx >= 0 && BITSET_TEST(dri2_dpy->formats.formats_bitmap, vis_idx)) {
++      modifiers = u_vector_tail(&dri2_dpy->formats.modifiers[vis_idx]);
++      num_modifiers = u_vector_length(&dri2_dpy->formats.modifiers[vis_idx]);
++      if (num_modifiers == 0 ||
++          (num_modifiers == 1 && modifiers[0] == DRM_FORMAT_MOD_INVALID)) {
++         modifiers = NULL;
++         num_modifiers = 0;
++      }
++   }
++
++   /* Transposed physical portrait dimensions (H x W) for DSI-1 plane-0 UBWC direct scanout */
++   return dri_create_image(dri2_dpy->dri_screen_render_gpu,
++                           dri2_surf->base.Height,
++                           dri2_surf->base.Width,
++                           scan_fmt,
++                           modifiers, num_modifiers,
++                           use_flags | __DRI_IMAGE_USE_SCANOUT,
++                           NULL);
++}
++
+ static int
+ dri2_wl_visual_idx_from_fourcc(uint32_t fourcc)
+ {
+@@ -960,10 +1369,16 @@
+          dri2_destroy_image(dri2_surf->color_buffers[i].dri_image);
+       if (dri2_surf->color_buffers[i].linear_copy)
+          dri2_destroy_image(dri2_surf->color_buffers[i].linear_copy);
++      if (dri2_surf->color_buffers[i].prerotate_image)
++         dri2_destroy_image(dri2_surf->color_buffers[i].prerotate_image);
+       if (dri2_surf->color_buffers[i].data)
+          munmap(dri2_surf->color_buffers[i].data,
+                 dri2_surf->color_buffers[i].data_size);
+    }
++   if (dri2_surf->duo_prerotate_nl_inhibited) {
++      duo_egl_nightlight_unref();
++      dri2_surf->duo_prerotate_nl_inhibited = false;
++   }
+ 
+    if (dri2_surf->throttle_callback)
+       wl_callback_destroy(dri2_surf->throttle_callback);
+@@ -1020,12 +1435,15 @@
+          dri2_destroy_image(dri2_surf->color_buffers[i].dri_image);
+       if (dri2_surf->color_buffers[i].linear_copy)
+          dri2_destroy_image(dri2_surf->color_buffers[i].linear_copy);
++      if (dri2_surf->color_buffers[i].prerotate_image)
++         dri2_destroy_image(dri2_surf->color_buffers[i].prerotate_image);
+       if (dri2_surf->color_buffers[i].data)
+          munmap(dri2_surf->color_buffers[i].data,
+                 dri2_surf->color_buffers[i].data_size);
+ 
+       dri2_surf->color_buffers[i].dri_image = NULL;
+       dri2_surf->color_buffers[i].linear_copy = NULL;
++      dri2_surf->color_buffers[i].prerotate_image = NULL;
+       dri2_surf->color_buffers[i].data = NULL;
+       dri2_surf->color_buffers[i].age = 0;
+    }
+@@ -1471,6 +1889,45 @@
+    if (dri2_surf->back->dri_image == NULL)
+       goto fail;
+ 
++   int32_t want_tr = duo_egl_should_prerotate(dri2_dpy, dri2_surf)
++                        ? dri2_dpy->duo_rot_transform
++                        : WL_OUTPUT_TRANSFORM_NORMAL;
++   if (want_tr != dri2_surf->duo_prerotate_wl_transform) {
++      dri2_surf->duo_prerotate_wl_transform = want_tr;
++      if (want_tr != WL_OUTPUT_TRANSFORM_NORMAL) {
++         dri2_surf->duo_prerotate_had_transform = true;
++         if (!dri2_surf->duo_prerotate_nl_inhibited) {
++            duo_egl_nightlight_ref();
++            dri2_surf->duo_prerotate_nl_inhibited = true;
++         }
++      } else {
++         if (dri2_surf->duo_prerotate_had_transform &&
++             dri2_surf->base.Width >= dri2_surf->base.Height) {
++            wl_surface_set_buffer_transform(dri2_surf->wayland_surface.wrapper,
++                                            WL_OUTPUT_TRANSFORM_NORMAL);
++            dri2_surf->duo_prerotate_had_transform = false;
++         }
++         if (dri2_surf->duo_prerotate_nl_inhibited) {
++            duo_egl_nightlight_unref();
++            dri2_surf->duo_prerotate_nl_inhibited = false;
++         }
++      }
++   }
++   if (dri2_surf->duo_prerotate_wl_transform != WL_OUTPUT_TRANSFORM_NORMAL &&
++       dri2_surf->back->prerotate_image == NULL) {
++      dri2_surf->back->prerotate_image =
++         duo_egl_create_prerotate_image(dri2_dpy, dri2_surf, pipe_format, use_flags);
++      const char *dbg = getenv("DUO_EGL_PREROTATE_DEBUG");
++      if (dbg && dbg[0] != '0') {
++         fprintf(stderr,
++                 "[DUO_EGL_PREROTATE] alloc: app=%dx%d -> scanout=%dx%d wl_tr=%d img=%p\n",
++                 dri2_surf->base.Width, dri2_surf->base.Height,
++                 dri2_surf->base.Height, dri2_surf->base.Width,
++                 dri2_surf->duo_prerotate_wl_transform,
++                 (void *)dri2_surf->back->prerotate_image);
++      }
++   }
++
+    loader_wayland_buffer_set_flow(&dri2_surf->back->wayland_buffer, flow);
+    dri2_surf->back->locked = true;
+ 
+@@ -1874,6 +2331,9 @@
+ 
+       if (dri2_dpy->fd_render_gpu != dri2_dpy->fd_display_gpu)
+          image = dri2_surf->current->linear_copy;
++      else if (dri2_surf->duo_prerotate_wl_transform != WL_OUTPUT_TRANSFORM_NORMAL &&
++               dri2_surf->current->prerotate_image != NULL)
++         image = dri2_surf->current->prerotate_image;
+       else
+          image = dri2_surf->current->dri_image;
+ 
+@@ -1891,6 +2351,33 @@
+       loader_wayland_buffer_set_flow(&dri2_surf->current->wayland_buffer, &flow);
+    }
+ 
++   const bool duo_prerot_active =
++      (dri2_surf->duo_prerotate_wl_transform != WL_OUTPUT_TRANSFORM_NORMAL &&
++       dri2_surf->current->prerotate_image != NULL);
++
++   if (duo_prerot_active) {
++      _EGLContext *ctx = _eglGetCurrentContext();
++      struct dri2_egl_context *dri2_ctx = ctx ? dri2_egl_context(ctx) : NULL;
++      int rot_flag = (dri2_surf->duo_prerotate_wl_transform == WL_OUTPUT_TRANSFORM_90)
++                        ? __BLIT_FLAG_DUO_ROTATE_270
++                        : __BLIT_FLAG_DUO_ROTATE_90;
++      if (dri2_ctx && dri2_ctx->dri_context) {
++         dri2_blit_image(
++            dri2_ctx->dri_context,
++            dri2_surf->current->prerotate_image,
++            dri2_surf->current->dri_image,
++            0, 0, dri2_surf->base.Height, dri2_surf->base.Width,
++            0, 0, dri2_surf->base.Width, dri2_surf->base.Height,
++            rot_flag | __BLIT_FLAG_FLUSH);
++      }
++      wl_surface_set_buffer_transform(dri2_surf->wayland_surface.wrapper,
++                                      dri2_surf->duo_prerotate_wl_transform);
++      if (dri2_dpy->duo_opaque_region) {
++         wl_surface_set_opaque_region(dri2_surf->wayland_surface.wrapper,
++                                      dri2_dpy->duo_opaque_region);
++      }
++   }
++
+    wl_surface_attach(dri2_surf->wayland_surface.wrapper,
+                      dri2_surf->current->wayland_buffer.buffer,
+                      dri2_surf->dx,
+@@ -1905,7 +2392,7 @@
+    /* If the compositor doesn't support damage_buffer, we deliberately
+     * ignore the damage region and post maximum damage, due to
+     * https://bugs.freedesktop.org/78190 */
+-   if (!try_damage_buffer(dri2_surf, rects, n_rects))
++   if (duo_prerot_active || !try_damage_buffer(dri2_surf, rects, n_rects))
+       wl_surface_damage(dri2_surf->wayland_surface.wrapper, 0, 0, INT32_MAX,
+                         INT32_MAX);
+ 
+@@ -2326,6 +2813,16 @@
+          MIN2(version, ZWP_LINUX_BUFFER_PARAMS_V1_SET_SAMPLING_DEVICE_SINCE_VERSION));
+       zwp_linux_dmabuf_v1_add_listener(dri2_dpy->wl_dmabuf, &dmabuf_listener,
+                                        dri2_dpy);
++   } else if (strcmp(interface, wl_compositor_interface.name) == 0 &&
++              !dri2_dpy->duo_wl_compositor) {
++      dri2_dpy->duo_wl_compositor =
++         wl_registry_bind(registry, name, &wl_compositor_interface, 1);
++      if (dri2_dpy->duo_wl_compositor) {
++         dri2_dpy->duo_opaque_region =
++            wl_compositor_create_region(dri2_dpy->duo_wl_compositor);
++         if (dri2_dpy->duo_opaque_region)
++            wl_region_add(dri2_dpy->duo_opaque_region, 0, 0, INT32_MAX, INT32_MAX);
++      }
+    } else if (strcmp(interface, wp_presentation_interface.name) == 0) {
+       dri2_dpy->wp_presentation =
+          wl_registry_bind(registry, name, &wp_presentation_interface, 1);
+@@ -2727,6 +3224,8 @@
+    if (roundtrip(dri2_dpy) < 0)
+       goto cleanup;
+ 
++   duo_egl_probe_rotated_output(dri2_dpy);
++
+    if (!dri2_initialize_wayland_drm_extensions(dri2_dpy))
+       goto cleanup;
+ 
+@@ -3353,6 +3852,10 @@
+ {
+    dri2_wl_formats_fini(&dri2_dpy->formats);
+    dmabuf_feedback_fini(&dri2_dpy->dmabuf_feedback);
++   if (dri2_dpy->duo_opaque_region)
++      wl_region_destroy(dri2_dpy->duo_opaque_region);
++   if (dri2_dpy->duo_wl_compositor)
++      wl_compositor_destroy(dri2_dpy->duo_wl_compositor);
+    if (dri2_dpy->wp_presentation)
+       wp_presentation_destroy(dri2_dpy->wp_presentation);
+ #ifdef HAVE_BIND_WL_DISPLAY

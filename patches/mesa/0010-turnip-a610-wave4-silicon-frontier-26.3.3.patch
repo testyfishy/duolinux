@@ -1,0 +1,656 @@
+From: DuoLinux <duolinux@local>
+Subject: [PATCH 0010] turnip/ir3/spirv: Adreno 610 Wave 4 runtime-toggleable A/B optimizations
+
+Four independent, runtime env-toggleable (default OFF) Adreno 610 optimizations
+layered on top of Mesa 26.3.2 + DuoLinux patches 0001..0009:
+
+  - Candidate M1 (DUO_TU_IMAD_OPTS=1, default 0):
+    Backport upstream MR !46978 (d30ddc5d29a6 ir3: implement umul_32x16 +
+    dbb6d6d963c0 ir3: fuse 8/16bit imad) with core NIR options
+    has_umul_32x16 / has_imad8 / has_imad16. Lowers 32x16 imul into 2-op
+    imadsh_mix16 + mull.u (saving 1 madsh.m16) and fuses 8/16-bit iadd(imul)
+    into single-instruction mad.u16.
+
+  - Candidate M2 (DUO_TU_GMEM_BIAS=<int> & DUO_TU_SYSMEM_FALLBACK_THRESH=<int>,
+    both default 0):
+    Tunable tu_autotune sysmem-vs-GMEM cost heuristic for Adreno 610's small
+    GMEM and 12.33 GB/s LPDDR4X UMA:
+      * DUO_TU_GMEM_BIAS: signed percentage shift (clamped [-80, +400], default 0
+        = exact upstream 11/10) applied to bandwidth_algo GMEM cost. Negative
+        favors GMEM (saves LPDDR4X bandwidth); positive favors SYSMEM (avoids
+        tiny-GMEM many-tile binning/replay overhead).
+      * DUO_TU_SYSMEM_FALLBACK_THRESH: when > 0, forces SYSMEM for non-FDM /
+        non-MSRTSS / non-single-prim renderpasses whose GMEM tile count exceeds N.
+
+  - Candidate M3 (DUO_TU_FP16_FS=2 alongside existing =1, default 0):
+    Extends guarded FS FP16 promotion while keeping =1 bit-exact with 0007:
+      * SPIR-V ALU (vtn_alu.c): adds SpvOpFDiv, SpvOpMatrixTimesMatrix,
+        SpvOpOuterProduct with strict per-component safety guards rejecting
+        non-finite/out-of-range constants, i2f/u2f, all gl_FragCoord.xyzw
+        (VARYING_SLOT_POS) components, and shadow sampler outputs.
+      * SPIR-V GLSL.std.450 (vtn_glsl450.c): adds guarded Length, Distance,
+        Cross, FaceForward, Refract, Step, FSign, NMin, NMax, NClamp, plus
+        strictly range-guarded (|c|<=16) Exp, Exp2, Log, Log2, Pow. Deliberately
+        skips Floor/Ceil/Fract/Trunc/Round and trig to avoid UV/phase artifacts.
+      * ir3 NIR (ir3_nir.c): opportunistically promotes smooth/linear float32
+        FS load_interpolated_input varyings to 16-bit (bary.f -> hr) iff EVERY
+        use is already an FP16 conversion, keeping UVs/derivatives/flat/pos FP32.
+
+  - Bonus Candidate M4 (DUO_TU_FP16_MIN_WAVES=<2..4>, default 0):
+    Caps ir3 fragment THREAD128 eligibility on small-regfile wave_granularity==1
+    GPUs (A610 reg_size_vec4=48) for shaders with significant 16-bit ALU to
+    regs_count * 2 <= reg_size_vec4 / N, preventing heavy multi-texture FP16
+    shaders from starving down to 1 THREAD128 wave on 12.33 GB/s LPDDR4X.
+
+  - Shader cache UUID isolation (tu_device.cc, ir3_disk_cache.cpp):
+    Hashes non-zero DUO_TU_IMAD_OPTS / DUO_TU_FP16_FS / DUO_TU_FP16_MIN_WAVES
+    into the Vulkan pipeline cache UUID and ir3 disk cache key so live A/B
+    sweeps never collide on stale cached shaders.
+
+diff --git a/src/compiler/nir/nir_opt_algebraic.py b/src/compiler/nir/nir_opt_algebraic.py
+index a466f6e..5119be0 100644
+--- a/src/compiler/nir/nir_opt_algebraic.py
++++ b/src/compiler/nir/nir_opt_algebraic.py
+@@ -3744,6 +3744,8 @@ late_optimizations = [
+    (('fneg(is_only_used_as_float)', ('fneg', a)), a),
+ 
+    # combine imul and iadd to imad
++   (('iadd@8', ('imul(is_only_used_by_iadd)', a, b), c), ('imad', a, b, c), 'options->has_imad8'),
++   (('iadd@16', ('imul(is_only_used_by_iadd)', a, b), c), ('imad', a, b, c), 'options->has_imad16'),
+    (('iadd@32', ('imul(is_only_used_by_iadd)', a, b), c), ('imad', a, b, c), 'options->has_imad32'),
+ 
+    # Drivers do not actually implement udiv_aligned_4, it is just used to
+diff --git a/src/compiler/nir/nir_opt_uub.c b/src/compiler/nir/nir_opt_uub.c
+index 6161fa0..6b544b9 100644
+--- a/src/compiler/nir/nir_opt_uub.c
++++ b/src/compiler/nir/nir_opt_uub.c
+@@ -357,6 +357,23 @@ opt_uub_imul(nir_builder *b, nir_alu_instr *alu, opt_uub_state *state)
+       return true;
+    }
+ 
++   if (shader_options->has_umul_32x16) {
++      if (src_uubs[1] <= UINT16_MAX) {
++         b->cursor = nir_after_instr(&alu->instr);
++         nir_def_replace(&alu->def,
++                         nir_umul_32x16(b, nir_mov_scalar(b, srcs[0]),
++                                        nir_mov_scalar(b, srcs[1])));
++         return true;
++      }
++      if (src_uubs[0] <= UINT16_MAX) {
++         b->cursor = nir_after_instr(&alu->instr);
++         nir_def_replace(&alu->def,
++                         nir_umul_32x16(b, nir_mov_scalar(b, srcs[1]),
++                                        nir_mov_scalar(b, srcs[0])));
++         return true;
++      }
++   }
++
+    return false;
+ }
+ 
+diff --git a/src/compiler/nir/nir_shader_compiler_options.h b/src/compiler/nir/nir_shader_compiler_options.h
+index a1ba885..0a736f2 100644
+--- a/src/compiler/nir/nir_shader_compiler_options.h
++++ b/src/compiler/nir/nir_shader_compiler_options.h
+@@ -628,7 +628,12 @@ typedef struct nir_shader_compiler_options {
+    /** Backend supports umul_16x16. */
+    bool has_umul_16x16;
+ 
+-   /** Backend supports 32-bit imad */
++   /** Backend supports umul_32x16. */
++   bool has_umul_32x16;
++
++   /** Backend supports 8/16/32-bit imad */
++   bool has_imad8;
++   bool has_imad16;
+    bool has_imad32;
+ 
+    /** Backend supports umad24, if not set  umad24 will automatically be lowered
+diff --git a/src/compiler/spirv/vtn_alu.c b/src/compiler/spirv/vtn_alu.c
+index e0cf6f3..b2319ec 100644
+--- a/src/compiler/spirv/vtn_alu.c
++++ b/src/compiler/spirv/vtn_alu.c
+@@ -518,15 +518,105 @@ handle_conversion_opts(struct vtn_builder *b, UNUSED struct vtn_value *val,
+    }
+ }
+ 
+-static bool
+-duo_tu_fp16_fs_enabled(void)
++int
++vtn_duo_fp16_fs_mode(void)
+ {
+    static int cached = -1;
+    if (cached < 0) {
+       const char *e = getenv("DUO_TU_FP16_FS");
+-      cached = (e && e[0] != '\0' && e[0] != '0') ? 1 : 0;
++      if (!e || e[0] == '\0' || e[0] == '0') {
++         cached = 0;
++      } else {
++         int v = atoi(e);
++         cached = (v >= 2) ? 2 : 1;
++      }
++   }
++   return cached;
++}
++
++bool
++vtn_duo_fp16_def_safe(nir_def *d, bool strict_frag_coord, float max_const)
++{
++   if (!d)
++      return true;
++
++   nir_instr *pi = nir_def_instr(d);
++   if (pi->type == nir_instr_type_load_const) {
++      nir_load_const_instr *lc = nir_instr_as_load_const(pi);
++      if (lc->def.bit_size == 32) {
++         for (unsigned c = 0; c < lc->def.num_components; c++) {
++            float fv = fabsf(lc->value[c].f32);
++            if (!isfinite(fv) || fv > max_const || (fv > 0.0f && fv < 1e-4f))
++               return false;
++         }
++      }
++      return true;
++   }
++
++   if (pi->type == nir_instr_type_alu) {
++      nir_alu_instr *ai = nir_instr_as_alu(pi);
++      if (ai->op == nir_op_i2f32 || ai->op == nir_op_u2f32)
++         return false;
++   } else if (pi->type == nir_instr_type_intrinsic) {
++      nir_intrinsic_instr *ii = nir_instr_as_intrinsic(pi);
++      if (ii->intrinsic == nir_intrinsic_load_frag_coord ||
++          ii->intrinsic == nir_intrinsic_load_deref) {
++         if (nir_def_is_frag_coord_z(d))
++            return false;
++      }
++   }
++
++   if (strict_frag_coord) {
++      for (unsigned c = 0; c < d->num_components; c++) {
++         nir_scalar s = nir_scalar_resolved(d, c);
++         nir_instr *si = nir_def_instr(s.def);
++         if (si->type == nir_instr_type_load_const) {
++            nir_load_const_instr *lc = nir_instr_as_load_const(si);
++            if (lc->def.bit_size == 32) {
++               float fv = fabsf(lc->value[s.comp].f32);
++               if (!isfinite(fv) || fv > max_const || (fv > 0.0f && fv < 1e-4f))
++                  return false;
++            }
++         } else if (si->type == nir_instr_type_alu) {
++            nir_alu_instr *ai = nir_instr_as_alu(si);
++            if (ai->op == nir_op_i2f32 || ai->op == nir_op_u2f32)
++               return false;
++         } else if (si->type == nir_instr_type_intrinsic) {
++            nir_intrinsic_instr *ii = nir_instr_as_intrinsic(si);
++            if (ii->intrinsic == nir_intrinsic_load_frag_coord)
++               return false;
++            if (ii->intrinsic == nir_intrinsic_load_deref) {
++               nir_deref_instr *deref = nir_src_as_deref(ii->src[0]);
++               nir_variable *var = deref ? nir_deref_instr_get_variable(deref) : NULL;
++               if (var && var->data.mode == nir_var_shader_in &&
++                   var->data.location == VARYING_SLOT_POS)
++                  return false;
++            }
++         } else if (si->type == nir_instr_type_tex) {
++            if (nir_instr_as_tex(si)->is_shadow)
++               return false;
++         }
++      }
++   }
++
++   return true;
++}
++
++static bool
++vtn_duo_fp16_ssa_safe(struct vtn_ssa_value *v, bool strict_frag_coord, float max_const)
++{
++   if (!v)
++      return true;
++   if (v->def)
++      return vtn_duo_fp16_def_safe(v->def, strict_frag_coord, max_const);
++   if (v->type && glsl_type_is_matrix(v->type) && v->elems) {
++      int cols = glsl_get_matrix_columns(v->type);
++      for (int c = 0; c < cols; c++) {
++         if (v->elems[c] && !vtn_duo_fp16_def_safe(v->elems[c]->def, strict_frag_coord, max_const))
++            return false;
++      }
+    }
+-   return cached == 1;
++   return true;
+ }
+ 
+ static bool
+@@ -536,7 +626,8 @@ vtn_alu_op_mediump_16bit(struct vtn_builder *b, SpvOp opcode, struct vtn_value *
+       return false;
+ 
+    if (!vtn_has_decoration(b, dest_val, SpvDecorationRelaxedPrecision)) {
+-      if (duo_tu_fp16_fs_enabled() &&
++      int mode = vtn_duo_fp16_fs_mode();
++      if (mode >= 1 &&
+           b->shader->info.stage == MESA_SHADER_FRAGMENT &&
+           dest_val && dest_val->type && dest_val->type->type &&
+           glsl_get_base_type(dest_val->type->type) == GLSL_TYPE_FLOAT) {
+@@ -550,6 +641,10 @@ vtn_alu_op_mediump_16bit(struct vtn_builder *b, SpvOp opcode, struct vtn_value *
+          case SpvOpMatrixTimesVector:
+          case SpvOpDot:
+             return true;
++         case SpvOpFDiv:
++         case SpvOpMatrixTimesMatrix:
++         case SpvOpOuterProduct:
++            return mode >= 2;
+          default:
+             return false;
+          }
+@@ -800,36 +895,12 @@ vtn_handle_alu(struct vtn_builder *b, SpvOp opcode,
+       vtn_src[i] = vtn_ssa_value(b, w[i + 3]);
+    }
+    if (mediump_16bit && !vtn_has_decoration(b, dest_val, SpvDecorationRelaxedPrecision)) {
++      bool strict = vtn_duo_fp16_fs_mode() >= 2;
+       for (unsigned i = 0; i < num_inputs; i++) {
+-         if (!vtn_src[i] || !vtn_src[i]->def)
+-            continue;
+-         nir_def *d = vtn_src[i]->def;
+-         nir_instr *pi = nir_def_instr(d);
+-         if (pi->type == nir_instr_type_load_const) {
+-            nir_load_const_instr *lc = nir_instr_as_load_const(pi);
+-            if (lc->def.bit_size == 32) {
+-               for (unsigned c = 0; c < lc->def.num_components; c++) {
+-                  float fv = fabsf(lc->value[c].f32);
+-                  if (fv > 512.0f || (fv > 0.0f && fv < 1e-4f)) {
+-                     mediump_16bit = false;
+-                     break;
+-                  }
+-               }
+-            }
+-         } else if (pi->type == nir_instr_type_alu) {
+-            nir_alu_instr *ai = nir_instr_as_alu(pi);
+-            if (ai->op == nir_op_i2f32 || ai->op == nir_op_u2f32)
+-               mediump_16bit = false;
+-         } else if (pi->type == nir_instr_type_intrinsic) {
+-            nir_intrinsic_instr *ii = nir_instr_as_intrinsic(pi);
+-            if (ii->intrinsic == nir_intrinsic_load_frag_coord ||
+-                ii->intrinsic == nir_intrinsic_load_deref) {
+-               if (nir_def_is_frag_coord_z(d))
+-                  mediump_16bit = false;
+-            }
+-         }
+-         if (!mediump_16bit)
++         if (!vtn_duo_fp16_ssa_safe(vtn_src[i], strict, 512.0f)) {
++            mediump_16bit = false;
+             break;
++         }
+       }
+    }
+    if (mediump_16bit) {
+diff --git a/src/compiler/spirv/vtn_glsl450.c b/src/compiler/spirv/vtn_glsl450.c
+index ca4d52e..0e84d99 100644
+--- a/src/compiler/spirv/vtn_glsl450.c
++++ b/src/compiler/spirv/vtn_glsl450.c
+@@ -243,12 +243,8 @@ handle_glsl450_alu(struct vtn_builder *b, enum GLSLstd450 entrypoint,
+       if (!mediump_16bit && b->options->mediump_16bit_alu &&
+           b->shader->info.stage == MESA_SHADER_FRAGMENT &&
+           glsl_get_base_type(dest_type) == GLSL_TYPE_FLOAT) {
+-         static int duo_fp16_450 = -1;
+-         if (duo_fp16_450 < 0) {
+-            const char *e = getenv("DUO_TU_FP16_FS");
+-            duo_fp16_450 = (e && e[0] != '\0' && e[0] != '0') ? 1 : 0;
+-         }
+-         if (duo_fp16_450 == 1) {
++         int mode = vtn_duo_fp16_fs_mode();
++         if (mode >= 1) {
+             switch (entrypoint) {
+             case GLSLstd450FAbs:
+             case GLSLstd450FMin:
+@@ -263,6 +259,24 @@ handle_glsl450_alu(struct vtn_builder *b, enum GLSLstd450 entrypoint,
+             case GLSLstd450SmoothStep:
+                mediump_16bit = true;
+                break;
++            case GLSLstd450Length:
++            case GLSLstd450Distance:
++            case GLSLstd450Cross:
++            case GLSLstd450FaceForward:
++            case GLSLstd450Refract:
++            case GLSLstd450Step:
++            case GLSLstd450FSign:
++            case GLSLstd450NMin:
++            case GLSLstd450NMax:
++            case GLSLstd450NClamp:
++            case GLSLstd450Exp:
++            case GLSLstd450Exp2:
++            case GLSLstd450Log:
++            case GLSLstd450Log2:
++            case GLSLstd450Pow:
++               if (mode >= 2)
++                  mediump_16bit = true;
++               break;
+             default:
+                break;
+             }
+@@ -280,7 +294,23 @@ handle_glsl450_alu(struct vtn_builder *b, enum GLSLstd450 entrypoint,
+          continue;
+ 
+       src[i] = vtn_get_nir_ssa(b, w[i + 5]);
+-      if (mediump_16bit) {
++   }
++   if (mediump_16bit && !vtn_has_decoration(b, dest_val, SpvDecorationRelaxedPrecision) &&
++       vtn_duo_fp16_fs_mode() >= 2) {
++      float max_c = (entrypoint == GLSLstd450Exp ||
++                     entrypoint == GLSLstd450Exp2 ||
++                     entrypoint == GLSLstd450Pow) ? 16.0f : 512.0f;
++      for (unsigned i = 0; i < num_inputs; i++) {
++         if (src[i] && !vtn_duo_fp16_def_safe(src[i], true, max_c)) {
++            mediump_16bit = false;
++            break;
++         }
++      }
++   }
++   if (mediump_16bit) {
++      for (unsigned i = 0; i < num_inputs; i++) {
++         if (!src[i])
++            continue;
+          struct vtn_ssa_value *vtn_src = vtn_ssa_value(b, w[i + 5]);
+          src[i] = vtn_mediump_downconvert(b, glsl_get_base_type(vtn_src->type), src[i]);
+       }
+diff --git a/src/compiler/spirv/vtn_private.h b/src/compiler/spirv/vtn_private.h
+index a1b9614..3ceeca6 100644
+--- a/src/compiler/spirv/vtn_private.h
++++ b/src/compiler/spirv/vtn_private.h
+@@ -1082,6 +1082,9 @@ vtn_mediump_downconvert_value(struct vtn_builder *b, struct vtn_ssa_value *src);
+ struct vtn_ssa_value *
+ vtn_mediump_upconvert_value(struct vtn_builder *b, struct vtn_ssa_value *value);
+ 
++int vtn_duo_fp16_fs_mode(void);
++bool vtn_duo_fp16_def_safe(nir_def *d, bool strict_frag_coord, float max_const);
++
+ static inline int
+ cmp_uint32_t(const void *pa, const void *pb)
+ {
+diff --git a/src/freedreno/ir3/ir3.c b/src/freedreno/ir3/ir3.c
+index a638141..d17a625 100644
+--- a/src/freedreno/ir3/ir3.c
++++ b/src/freedreno/ir3/ir3.c
+@@ -234,6 +234,27 @@ ir3_should_double_threadsize(struct ir3_shader_variant *v, unsigned regs_count)
+        * rate made it worth it regardless.
+        */
+       if (!v->ir || uses_significant_16bit_alu(v)) {
++         /* DuoLinux Wave 4 M4: DUO_TU_FP16_MIN_WAVES=<2..4> (default 0 = off)
++          * caps THREAD128 on small-regfile GPUs (e.g. A610 reg_size_vec4=48)
++          * so heavy multi-texture FP16 shaders keep >=N waves instead of
++          * starving down to 1 single THREAD128 wave on 12.33 GB/s LPDDR4X.
++          */
++         if (v->ir && v->type == MESA_SHADER_FRAGMENT &&
++             compiler->reg_size_vec4 <= 48 &&
++             compiler->info->wave_granularity == 1) {
++            static int fp16_min_waves = -1;
++            if (fp16_min_waves < 0) {
++               const char *e = getenv("DUO_TU_FP16_MIN_WAVES");
++               int val = (e && e[0] != '\0') ? atoi(e) : 0;
++               if (val < 2)
++                  val = 0;
++               else if (val > 4)
++                  val = 4;
++               fp16_min_waves = val;
++            }
++            if (fp16_min_waves >= 2)
++               return regs_count * 2 <= compiler->reg_size_vec4 / (unsigned)fp16_min_waves;
++         }
+          /* Check that doubling the threadsize wouldn't exceed the regfile size */
+          return regs_count * 2 <= compiler->reg_size_vec4;
+       } else if (compiler->reg_size_vec4 <= 48 &&
+diff --git a/src/freedreno/ir3/ir3_compiler.c b/src/freedreno/ir3/ir3_compiler.c
+index d3250c9..d79253e 100644
+--- a/src/freedreno/ir3/ir3_compiler.c
++++ b/src/freedreno/ir3/ir3_compiler.c
+@@ -389,6 +389,18 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
+    /* Set up nir shader compiler options, using device-specific overrides of our base settings. */
+    compiler->nir_options = ir3_base_options;
+    compiler->nir_options.has_iadd3 = dev_info->props.has_sad;
++
++   /* DuoLinux Wave 4 M1: DUO_TU_IMAD_OPTS=1 enables 8/16-bit imad (mad.u16)
++    * fusion and umul_32x16 -> imadsh_mix16 + mull.u lowering (default OFF).
++    */
++   {
++      const char *imad_env = getenv("DUO_TU_IMAD_OPTS");
++      if (imad_env && imad_env[0] != '\0' && imad_env[0] != '0') {
++         compiler->nir_options.has_imad8 = true;
++         compiler->nir_options.has_imad16 = true;
++         compiler->nir_options.has_umul_32x16 = true;
++      }
++   }
+    /* MGEN.B doesn't seem to produce useful results on FD307 */
+    compiler->nir_options.has_bfm = compiler->gen >= 4;
+ 
+diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compiler_nir.c
+index ca90d54..29d02a0 100644
+--- a/src/freedreno/ir3/ir3_compiler_nir.c
++++ b/src/freedreno/ir3/ir3_compiler_nir.c
+@@ -881,6 +881,18 @@ emit_alu(struct ir3_context *ctx, nir_alu_instr *alu)
+          dst = ir3_MAD_U24_rpt(b, dst_sz, src[0], 0, src[1], 0, src[2], 0);
+       }
+       break;
++   case nir_op_imad:
++      compile_assert(ctx, alu->def.bit_size == 8 || alu->def.bit_size == 16);
++      if (use_shared) {
++         struct ir3_instruction_rpt mul =
++            ir3_MUL_U24_rpt(b, dst_sz, src[0], 0, src[1], 0);
++         set_dst_flags(mul.rpts, dst_sz, IR3_REG_HALF);
++
++         dst = ir3_ADD_U_rpt(b, dst_sz, mul, 0, src[2], 0);
++      } else {
++         dst = ir3_MAD_U16_rpt(b, dst_sz, src[0], 0, src[1], 0, src[2], 0);
++      }
++      break;
+    case nir_op_imul:
+       compile_assert(ctx, alu->def.bit_size == 8 || alu->def.bit_size == 16);
+       dst = ir3_MUL_S24_rpt(b, dst_sz, src[0], 0, src[1], 0);
+diff --git a/src/freedreno/ir3/ir3_disk_cache.cpp b/src/freedreno/ir3/ir3_disk_cache.cpp
+index 4de5af5..35cb57b 100644
+--- a/src/freedreno/ir3/ir3_disk_cache.cpp
++++ b/src/freedreno/ir3/ir3_disk_cache.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "ir3_compiler.h"
+ #include "ir3_nir.h"
++#include <cstdlib>
+ #include <type_traits>
+ 
+ #define debug 0
+@@ -49,6 +50,18 @@ ir3_disk_cache_init(struct ir3_compiler *compiler)
+    _mesa_blake3_update(&ctx, id_sha1, build_id_len);
+    _mesa_blake3_update(&ctx, &compiler->options.uche_trap_base,
+                      sizeof(compiler->options.uche_trap_base));
++   {
++      const char *e_imad = getenv("DUO_TU_IMAD_OPTS");
++      const char *e_fp16 = getenv("DUO_TU_FP16_FS");
++      const char *e_minw = getenv("DUO_TU_FP16_MIN_WAVES");
++      uint32_t duo_w4_key[3] = {
++         (e_imad && e_imad[0] != '\0' && e_imad[0] != '0') ? 1u : 0u,
++         (e_fp16 && e_fp16[0] != '\0' && e_fp16[0] != '0') ? (atoi(e_fp16) >= 2 ? 2u : 1u) : 0u,
++         (e_minw && e_minw[0] != '\0') ? static_cast<uint32_t>(atoi(e_minw)) : 0u,
++      };
++      if (duo_w4_key[0] || duo_w4_key[1] || duo_w4_key[2])
++         _mesa_blake3_update(&ctx, duo_w4_key, sizeof(duo_w4_key));
++   }
+    _mesa_blake3_final(&ctx, blake3);
+ 
+    char timestamp[BLAKE3_HEX_LEN];
+diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
+index b98502c..a59b630 100644
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -1044,7 +1044,68 @@ ir3_nir_post_finalize(struct ir3_shader *shader)
+       uint64_t mediump_varyings = s->info.linear_varyings |
+          s->info.perspective_varyings;
+ 
++      /* DuoLinux Wave 4 M3 (DUO_TU_FP16_FS=2): opportunistically promote
++       * smooth/linear float32 FS varyings to 16-bit (bary.f -> hr) iff EVERY
++       * use is already an FP16 downconversion. Texture coords, derivatives,
++       * flat inputs, and gl_FragCoord stay strictly FP32.
++       */
+       if (mediump_varyings) {
++         static int duo_fp16_io_mode = -1;
++         if (duo_fp16_io_mode < 0) {
++            const char *e = getenv("DUO_TU_FP16_FS");
++            duo_fp16_io_mode =
++               (e && e[0] != '\0' && e[0] != '0') ? (atoi(e) >= 2 ? 2 : 1) : 0;
++         }
++         if (duo_fp16_io_mode >= 2) {
++            nir_function_impl *impl = nir_shader_get_entrypoint(s);
++            if (impl) {
++               nir_foreach_block (block, impl) {
++                  nir_foreach_instr (instr, block) {
++                     if (instr->type != nir_instr_type_intrinsic)
++                        continue;
++                     nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++                     if (intr->intrinsic != nir_intrinsic_load_interpolated_input)
++                        continue;
++                     if (intr->def.bit_size != 32 ||
++                         nir_intrinsic_dest_type(intr) != nir_type_float32)
++                        continue;
++                     nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
++                     if (sem.medium_precision)
++                        continue;
++                     if (sem.location > VARYING_SLOT_VAR31 ||
++                         !(mediump_varyings & BITFIELD64_BIT(sem.location)))
++                        continue;
++                     bool has_use = false;
++                     bool all_fp16 = true;
++                     nir_foreach_use_including_if (use, &intr->def) {
++                        has_use = true;
++                        if (nir_src_is_if(use)) {
++                           all_fp16 = false;
++                           break;
++                        }
++                        nir_instr *ui = nir_src_use_instr(use);
++                        if (ui->type != nir_instr_type_alu) {
++                           all_fp16 = false;
++                           break;
++                        }
++                        nir_alu_instr *alu = nir_instr_as_alu(ui);
++                        if (alu->op != nir_op_f2fmp &&
++                            alu->op != nir_op_f2f16 &&
++                            alu->op != nir_op_f2f16_rtz &&
++                            alu->op != nir_op_f2f16_rtne) {
++                           all_fp16 = false;
++                           break;
++                        }
++                     }
++                     if (has_use && all_fp16) {
++                        sem.medium_precision = 1;
++                        nir_intrinsic_set_io_semantics(intr, sem);
++                     }
++                  }
++               }
++            }
++         }
++
+          NIR_PASS(_, s, nir_lower_mediump_io, nir_var_shader_in,
+                   mediump_varyings, false);
+       }
+diff --git a/src/freedreno/ir3/ir3_nir_imul.py b/src/freedreno/ir3/ir3_nir_imul.py
+index f91ff28..3e88ae7 100644
+--- a/src/freedreno/ir3/ir3_nir_imul.py
++++ b/src/freedreno/ir3/ir3_nir_imul.py
+@@ -7,7 +7,8 @@ import argparse
+ import sys
+ 
+ imul_lowering = [
+-	(('imul', 'a@32', 'b@32'), ('imadsh_mix16', 'b', 'a', ('imadsh_mix16', 'a', 'b', ('umul_16x16', 'a', 'b')))),
++        (('imul', 'a@32', 'b@32'), ('imadsh_mix16', 'b', 'a', ('imadsh_mix16', 'a', 'b', ('umul_16x16', 'a', 'b')))),
++        (('umul_32x16', 'a', 'b'), ('imadsh_mix16', 'b', 'a', ('umul_16x16', 'a', 'b'))),
+         # We want to run the imad24 rule late so that it doesn't fight
+         # with constant folding the (imul24, a, b).  Since this pass is
+         # run late, and this is kinda imul related, this seems like a
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index c9e3109..b8896fa 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -9,6 +9,7 @@
+ #include <array>
+ #include <atomic>
+ #include <cmath>
++#include <cstdlib>
+ #include <string>
+ #include <string_view>
+ 
+@@ -1062,8 +1063,30 @@ struct tu_autotune::rp_history {
+ 
+          /* Drawcalls access GMEM in GMEM rendering, but we do not want to ignore them completely.  The state changes
+           * between tiles also have an overhead.  The magic numbers of 11 and 10 are randomly chosen.
++          *
++          * DuoLinux Wave 4 M2: DUO_TU_GMEM_BIAS=<int> (signed percent, default 0 = upstream 11/10).
++          * Negative values favor GMEM (saving LPDDR4X bandwidth); positive values penalize GMEM
++          * (avoiding tiny-GMEM many-tile binning/replay overhead).
+           */
+-         gmem_bandwidth = (gmem_bandwidth * 11 + total_draw_call_bandwidth) / 10;
++         static int gmem_bias_pct = []() -> int {
++            const char *e = getenv("DUO_TU_GMEM_BIAS");
++            if (!e || e[0] == '\0')
++               return 0;
++            int v = atoi(e);
++            if (v < -80)
++               v = -80;
++            else if (v > 400)
++               v = 400;
++            return v;
++         }();
++         if (gmem_bias_pct == 0) {
++            gmem_bandwidth = (gmem_bandwidth * 11 + total_draw_call_bandwidth) / 10;
++         } else {
++            __uint128_t base_gmem =
++               (static_cast<__uint128_t>(gmem_bandwidth) * 11) + total_draw_call_bandwidth;
++            gmem_bandwidth = static_cast<uint64_t>(
++               (base_gmem * static_cast<uint64_t>(100 + gmem_bias_pct)) / 1000);
++         }
+ 
+          bool select_sysmem = sysmem_bandwidth <= gmem_bandwidth;
+          render_mode mode = select_sysmem ? render_mode::SYSMEM : render_mode::GMEM;
+@@ -1835,6 +1858,24 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+    if (pass->has_msrtss)
+       return forced("Uses MSRTSS", render_mode::GMEM);
+ 
++   /* DuoLinux Wave 4 M2: DUO_TU_SYSMEM_FALLBACK_THRESH=<int> (default 0 = off).
++    * When positive, falls back to SYSMEM for non-FDM/non-MSRTSS renderpasses whose
++    * GMEM tile count exceeds the threshold (mitigating tiny-GMEM tile explosion on A610).
++    */
++   static uint32_t sysmem_tile_thresh = []() -> uint32_t {
++      const char *e = getenv("DUO_TU_SYSMEM_FALLBACK_THRESH");
++      if (!e || e[0] == '\0')
++         return 0;
++      long v = strtol(e, NULL, 10);
++      return v > 0 ? static_cast<uint32_t>(v) : 0;
++   }();
++   if (sysmem_tile_thresh > 0 && cmd_state->tiling) {
++      uint32_t tile_count =
++         cmd_state->tiling->vsc.tile_count.width * cmd_state->tiling->vsc.tile_count.height;
++      if (tile_count > sysmem_tile_thresh)
++         return forced("DUO_TU_SYSMEM_FALLBACK_THRESH tile_count exceeded", render_mode::SYSMEM);
++   }
++
+    /* SYSMEM is always a safe default mode when we can't fully engage the autotuner. From testing, we know that for an
+     * incorrect decision towards SYSMEM tends to be far less impactful than an incorrect decision towards GMEM, which
+     * can cause significant performance issues.
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 015df71..044a98e 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -132,6 +132,19 @@ tu_device_get_cache_uuid(struct tu_physical_device *device, void *uuid)
+    _mesa_blake3_update(&ctx, &device->uche_trap_base, sizeof(device->uche_trap_base));
+    _mesa_blake3_update(&ctx, &device->compiler_options,
+                        sizeof(device->compiler_options));
++   {
++      /* Isolate Vulkan pipeline cache across DuoLinux Wave 4 compiler env A/B runs */
++      const char *e_imad = getenv("DUO_TU_IMAD_OPTS");
++      const char *e_fp16 = getenv("DUO_TU_FP16_FS");
++      const char *e_minw = getenv("DUO_TU_FP16_MIN_WAVES");
++      uint32_t duo_w4_key[3] = {
++         (e_imad && e_imad[0] != '\0' && e_imad[0] != '0') ? 1u : 0u,
++         (e_fp16 && e_fp16[0] != '\0' && e_fp16[0] != '0') ? (atoi(e_fp16) >= 2 ? 2u : 1u) : 0u,
++         (e_minw && e_minw[0] != '\0') ? static_cast<uint32_t>(atoi(e_minw)) : 0u,
++      };
++      if (duo_w4_key[0] || duo_w4_key[1] || duo_w4_key[2])
++         _mesa_blake3_update(&ctx, duo_w4_key, sizeof(duo_w4_key));
++   }
+    _mesa_blake3_final(&ctx, blake3);
+ 
+    memcpy(uuid, blake3, VK_UUID_SIZE);

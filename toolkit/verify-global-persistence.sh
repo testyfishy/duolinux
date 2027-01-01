@@ -90,7 +90,7 @@ echo "=== DuoLinux Global Persistence & Propagation Audit ($(hostname), $(uname 
 # ---------------------------------------------------------------------------
 KREL="$(uname -r)"
 TAINT="$(read_val /proc/sys/kernel/tainted)"
-if [[ "$KREL" == 7.3.9-nf-va48* || "$KREL" == 7.3.8-nf-va48* || "$KREL" == 7.2.11-nf-va48* ]] && [ "$TAINT" = "0" ]; then
+if [[ "$KREL" == 7.3.11-nf-va48* || "$KREL" == 7.3.9-nf-va48* || "$KREL" == 7.3.8-nf-va48* || "$KREL" == 7.2.11-nf-va48* ]] && [ "$TAINT" = "0" ]; then
     ok "A01 Kernel $KREL & tainted=0"
 else
     fail "A01 Kernel/taint mismatch (kernel=$KREL tainted=$TAINT)"

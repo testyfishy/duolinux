@@ -42,10 +42,10 @@ HASHLINK_COMMIT="fafde6443e0a"
 LIBLCF_VERSION="0.8.1"
 EASYRPG_VERSION="0.8.1.1"
 AGS_VERSION="v3.6.3.17"
-OPENMW_VERSION="0.51.0"
+OPENMW_VERSION="0.52.0"
 OPENMW_TAG="openmw-${OPENMW_VERSION}"
-OPENMW_COMMIT="f4bec4144421"
-DEVILUTIONX_VERSION="1.5.5"
+OPENMW_COMMIT=""
+DEVILUTIONX_VERSION="1.5.6"
 DEVILUTIONX_TARBALL="devilutionx-${DEVILUTIONX_VERSION}-src-fully-vendored.tar.xz"
 DEVILUTIONX_URL="https://github.com/diasurgical/devilutionX/releases/download/${DEVILUTIONX_VERSION}/devilutionx-src-fully-vendored.tar.xz"
 UZDOOM_REPO="https://github.com/UZDoom/UZDoom.git"
@@ -832,7 +832,7 @@ OPT_FLAGS="-O3 -mcpu=cortex-a73.cortex-a53 -pipe"
 cmake -S /src/devx -B /tmp/build-devx -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE=/tmp/tc-arm64.cmake \
     -DCMAKE_BUILD_TYPE=Release \
-    -DVERSION_NUM=1.5.5 \
+    -DVERSION_NUM=1.5.6 \
     -DBUILD_TESTING=OFF \
     -DDEVILUTIONX_SYSTEM_LIBFMT=OFF \
     -DDEVILUTIONX_SYSTEM_BZIP2=ON \
@@ -848,7 +848,8 @@ cmake -S /src/devx -B /tmp/build-devx -G Ninja \
 cmake --build /tmp/build-devx -j"$(nproc)"
 
 cp -f /tmp/build-devx/devilutionx /out/devilutionx
-cp -f /tmp/build-devx/devilutionx.mpq /out/devilutionx.mpq
+MPQ_SRC="$(find /tmp/build-devx /src/devx -name devilutionx.mpq -print -quit)"
+cp -f "$MPQ_SRC" /out/devilutionx.mpq
 ln -sf ../../../devilutionx.mpq /out/share/diasurgical/devilutionx/devilutionx.mpq
 aarch64-linux-gnu-strip --strip-unneeded /out/devilutionx
 patchelf --set-rpath "\$ORIGIN:\$ORIGIN/lib" /out/devilutionx

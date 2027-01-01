@@ -137,6 +137,8 @@ if [ ! -d "$SRC" ]; then
         echo "4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961  $TARBALL_SRC" | sha256sum -c -
     elif [ "$VER" = "26.3.2" ]; then
         echo "a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d  $TARBALL_SRC" | sha256sum -c -
+    elif [ "$VER" = "26.3.3" ]; then
+        echo "36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025  $TARBALL_SRC" | sha256sum -c -
     fi
     tar -C "$WORK" -xf "$TARBALL_SRC"
 fi

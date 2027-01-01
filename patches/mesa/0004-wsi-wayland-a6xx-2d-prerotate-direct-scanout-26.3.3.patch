@@ -1,0 +1,1102 @@
+From: DuoLinux <duolinux@local>
+Subject: [PATCH 0004] wsi/wayland: global Adreno A6XX_2D hardware pre-rotated direct scanout
+
+On portrait-mounted Wayland panels rotated 90/270 deg (e.g. Retroid Pocket Duo Lite
+DSI-1 1080x1920 physical -> 1920x1080 logical landscape via WL_OUTPUT_TRANSFORM_90),
+standard Vulkan Wayland swapchains pass unrotated landscape buffers with
+preTransform == IDENTITY, forcing KWin to GPU-composite and rotate every frame
+(18-67% Adreno 610 GPU overhead + extra DRAM bandwidth + latency).
+
+This patch enables transparent WSI-level hardware 2D pre-rotated direct scanout:
+  1. Probes rotated wl_output(s) via an isolated wl_display_connect(NULL) so foreign
+     wl_output globals are never injected into the app's wl_display (SDL2/GLFW/Wine safe).
+  2. Activates ONLY for landscape swapchains matching the rotated panel aspect ratio
+     with preTransform == IDENTITY (leaving self-prerotated portrait apps like RetroArch
+     and PPSSPP 100% untouched, and leaving 4:3 DP-1 / small windows untouched).
+  3. Renders app frames into private device-local optimal images and uses WSI image blit
+     with vkCmdBlitImage2 + VkCopyCommandTransformInfoQCOM (Adreno A6XX_2D fixed-function
+     hardware blitter, zero 3D shader ALUs) into transposed opaque (XR24/XB24/XR30/XB30)
+     UBWC DMA-BUF scanout buffers, setting wl_surface_set_buffer_transform and opaque
+     region on every present commit for zero-copy DRM plane-0 direct scanout (0.00% KWin GPU).
+  4. Holds a refcounted RAII KWin NightLight D-Bus inhibit via dlopen(libdbus-1.so.3) for
+     the lifetime of active pre-rotated swapchains (disabled via DUO_WSI_NIGHTLIGHT_INHIBIT=0),
+     auto-restoring NightLight immediately on swapchain destroy or process exit.
+  5. Controlled by DUO_WSI_PREROTATE (default enabled; set DUO_WSI_PREROTATE=0 to disable,
+     DUO_WSI_PREROTATE_DEBUG=1 for stderr diagnostics).
+
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index 2e56b68..6dd5014 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -193,6 +193,9 @@ wsi_device_init(struct wsi_device *wsi,
+    WSI_GET_CB(BindImageMemory);
+    WSI_GET_CB(BeginCommandBuffer);
+    WSI_GET_CB(CmdPipelineBarrier);
++   WSI_GET_CB(CmdBlitImage2);
++   if (!wsi->CmdBlitImage2)
++      wsi->CmdBlitImage2 = (PFN_vkCmdBlitImage2)proc_addr(pdevice, "vkCmdBlitImage2KHR");
+    WSI_GET_CB(CmdCopyImage);
+    WSI_GET_CB(CmdCopyImageToBuffer);
+    WSI_GET_CB(CmdResetQueryPool);
+@@ -412,6 +415,9 @@ get_blit_type(const struct wsi_device *wsi,
+    case WSI_IMAGE_TYPE_DRM: {
+       const struct wsi_drm_image_params *drm_params =
+          container_of(params, const struct wsi_drm_image_params, base);
++      if (drm_params->prerotate_transform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ||
++          drm_params->prerotate_transform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR)
++         return WSI_SWAPCHAIN_IMAGE_BLIT;
+       return wsi_drm_image_needs_buffer_blit(wsi, drm_params) ?
+          WSI_SWAPCHAIN_BUFFER_BLIT : WSI_SWAPCHAIN_NO_BLIT;
+    }
+@@ -3313,7 +3319,13 @@ wsi_cmd_blit_image_to_image(VkCommandBuffer cmd_buffer,
+                             const struct wsi_image_info *info,
+                             struct wsi_image *image)
+ {
+-   assert(info->image_type == WSI_IMAGE_TYPE_DXGI);
++   assert(info->image_type == WSI_IMAGE_TYPE_DXGI ||
++          info->image_type == WSI_IMAGE_TYPE_DRM);
++
++   const bool is_prerotate =
++      (info->prerotate_transform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ||
++       info->prerotate_transform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) &&
++      wsi->CmdBlitImage2 != NULL;
+ 
+    VkImageMemoryBarrier img_mem_barriers[2] = {
+       {
+@@ -3339,7 +3351,8 @@ wsi_cmd_blit_image_to_image(VkCommandBuffer cmd_buffer,
+          .pNext = NULL,
+          .srcAccessMask = 0,
+          .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+-         .oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
++         .oldLayout = is_prerotate ? VK_IMAGE_LAYOUT_UNDEFINED
++                                   : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+          .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+          .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+          .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+@@ -3361,29 +3374,78 @@ wsi_cmd_blit_image_to_image(VkCommandBuffer cmd_buffer,
+                            0, NULL,
+                            2, img_mem_barriers);
+ 
+-   const struct VkImageCopy image_copy = {
+-      .srcSubresource = {
+-         .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+-         .mipLevel = 0,
+-         .baseArrayLayer = 0,
+-         .layerCount = 1,
+-      },
+-      .srcOffset = { .x = 0, .y = 0, .z = 0 },
+-      .dstSubresource = {
+-         .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+-         .mipLevel = 0,
+-         .baseArrayLayer = 0,
+-         .layerCount = 1,
+-      },
+-      .dstOffset = { .x = 0, .y = 0, .z = 0 },
+-      .extent = info->create.extent,
+-   };
+-   wsi->CmdCopyImage(cmd_buffer,
+-                     image->image,
+-                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+-                     image->blit.image,
+-                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+-                     1, &image_copy);
++   if (is_prerotate) {
++      const VkExtent2D dst_ext = info->prerotate_dst_extent;
++      const bool scaled =
++         (dst_ext.width != info->create.extent.height ||
++          dst_ext.height != info->create.extent.width);
++      const VkCopyCommandTransformInfoQCOM transform_info = {
++         .sType = VK_STRUCTURE_TYPE_COPY_COMMAND_TRANSFORM_INFO_QCOM,
++         .pNext = NULL,
++         .transform = info->prerotate_transform,
++      };
++      const VkImageBlit2 blit_region = {
++         .sType = VK_STRUCTURE_TYPE_IMAGE_BLIT_2,
++         .pNext = &transform_info,
++         .srcSubresource = {
++            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++            .mipLevel = 0,
++            .baseArrayLayer = 0,
++            .layerCount = 1,
++         },
++         .srcOffsets = {
++            { 0, 0, 0 },
++            { (int32_t)info->create.extent.width,
++              (int32_t)info->create.extent.height, 1 },
++         },
++         .dstSubresource = {
++            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++            .mipLevel = 0,
++            .baseArrayLayer = 0,
++            .layerCount = 1,
++         },
++         .dstOffsets = {
++            { 0, 0, 0 },
++            { (int32_t)dst_ext.width, (int32_t)dst_ext.height, 1 },
++         },
++      };
++      const VkBlitImageInfo2 blit_info = {
++         .sType = VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2,
++         .pNext = NULL,
++         .srcImage = image->image,
++         .srcImageLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++         .dstImage = image->blit.image,
++         .dstImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++         .regionCount = 1,
++         .pRegions = &blit_region,
++         .filter = scaled ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
++      };
++      wsi->CmdBlitImage2(cmd_buffer, &blit_info);
++   } else {
++      const struct VkImageCopy image_copy = {
++         .srcSubresource = {
++            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++            .mipLevel = 0,
++            .baseArrayLayer = 0,
++            .layerCount = 1,
++         },
++         .srcOffset = { .x = 0, .y = 0, .z = 0 },
++         .dstSubresource = {
++            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++            .mipLevel = 0,
++            .baseArrayLayer = 0,
++            .layerCount = 1,
++         },
++         .dstOffset = { .x = 0, .y = 0, .z = 0 },
++         .extent = info->create.extent,
++      };
++      wsi->CmdCopyImage(cmd_buffer,
++                        image->image,
++                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                        image->blit.image,
++                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++                        1, &image_copy);
++   }
+ 
+    img_mem_barriers[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    img_mem_barriers[0].dstAccessMask = 0;
+diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
+index cfb921d..01bcb4c 100644
+--- a/src/vulkan/wsi/wsi_common.h
++++ b/src/vulkan/wsi/wsi_common.h
+@@ -214,6 +214,7 @@ struct wsi_device {
+    WSI_CB(BindImageMemory);
+    WSI_CB(BeginCommandBuffer);
+    WSI_CB(CmdPipelineBarrier);
++   WSI_CB(CmdBlitImage2);
+    WSI_CB(CmdCopyImage);
+    WSI_CB(CmdCopyImageToBuffer);
+    WSI_CB(CmdResetQueryPool);
+diff --git a/src/vulkan/wsi/wsi_common_drm.c b/src/vulkan/wsi/wsi_common_drm.c
+index dbf65b2..12edef4 100644
+--- a/src/vulkan/wsi/wsi_common_drm.c
++++ b/src/vulkan/wsi/wsi_common_drm.c
+@@ -922,6 +922,311 @@ wsi_drm_image_needs_buffer_blit(const struct wsi_device *wsi,
+    return true;
+ }
+ 
++
++static VkResult
++wsi_create_prerotate_image_mem(const struct wsi_swapchain *chain,
++                               const struct wsi_image_info *info,
++                               struct wsi_image *image)
++{
++   const struct wsi_device *wsi = chain->wsi;
++   VkResult result;
++
++   /* 1. Allocate private device-local memory for the application render image. */
++   VkMemoryRequirements app_reqs;
++   wsi->GetImageMemoryRequirements(chain->device, image->image, &app_reqs);
++
++   const VkMemoryDedicatedAllocateInfo app_dedicated = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++      .pNext = NULL,
++      .image = image->image,
++      .buffer = VK_NULL_HANDLE,
++   };
++   const VkMemoryAllocateInfo app_mem_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &app_dedicated,
++      .allocationSize = app_reqs.size,
++      .memoryTypeIndex =
++         wsi_select_device_memory_type(wsi, app_reqs.memoryTypeBits),
++   };
++   result = wsi->AllocateMemory(chain->device, &app_mem_info,
++                                &chain->alloc, &image->memory);
++   if (result != VK_SUCCESS)
++      return result;
++
++   /* 2. Create the transposed UBWC scanout destination image (image->blit.image). */
++   const bool use_modifier = info->drm_mod_list.drmFormatModifierCount > 0;
++   VkExternalMemoryImageCreateInfo dst_ext_mem = {
++      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++      .pNext = NULL,
++      .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++   };
++   struct wsi_image_create_info dst_wsi_info = {
++      .sType = VK_STRUCTURE_TYPE_WSI_IMAGE_CREATE_INFO_MESA,
++      .pNext = NULL,
++      .scanout = !use_modifier,
++   };
++   VkImageDrmFormatModifierListCreateInfoEXT dst_mod_list = info->drm_mod_list;
++   dst_mod_list.pNext = NULL;
++
++   const VkFormat dst_format =
++      (info->prerotate_dst_format != VK_FORMAT_UNDEFINED)
++         ? info->prerotate_dst_format
++         : info->create.format;
++
++   VkImageCreateInfo dst_create = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++      .pNext = NULL,
++      .flags = 0,
++      .imageType = VK_IMAGE_TYPE_2D,
++      .format = dst_format,
++      .extent = {
++         .width = info->prerotate_dst_extent.width,
++         .height = info->prerotate_dst_extent.height,
++         .depth = 1,
++      },
++      .mipLevels = 1,
++      .arrayLayers = 1,
++      .samples = VK_SAMPLE_COUNT_1_BIT,
++      .tiling = use_modifier ? VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT
++                             : VK_IMAGE_TILING_OPTIMAL,
++      .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
++      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++      .queueFamilyIndexCount = 0,
++      .pQueueFamilyIndices = NULL,
++      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++   };
++   __vk_append_struct(&dst_create, &dst_ext_mem);
++   __vk_append_struct(&dst_create, &dst_wsi_info);
++   if (use_modifier)
++      __vk_append_struct(&dst_create, &dst_mod_list);
++
++   result = wsi->CreateImage(chain->device, &dst_create,
++                             &chain->alloc, &image->blit.image);
++   if (result != VK_SUCCESS)
++      return result;
++
++   /* 3. Allocate DMA-BUF exportable device-local memory for image->blit.image. */
++   VkMemoryRequirements dst_reqs;
++   wsi->GetImageMemoryRequirements(chain->device, image->blit.image, &dst_reqs);
++
++   const struct wsi_memory_allocate_info memory_wsi_info = {
++      .sType = VK_STRUCTURE_TYPE_WSI_MEMORY_ALLOCATE_INFO_MESA,
++      .pNext = NULL,
++      .implicit_sync = !info->explicit_sync && !chain->dma_buf_semaphore,
++      .dma_buf_sync_file = chain->dma_buf_semaphore,
++   };
++   const VkExportMemoryAllocateInfo memory_export_info = {
++      .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
++      .pNext = &memory_wsi_info,
++      .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++   };
++   const VkMemoryDedicatedAllocateInfo memory_dedicated_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++      .pNext = &memory_export_info,
++      .image = image->blit.image,
++      .buffer = VK_NULL_HANDLE,
++   };
++   const VkMemoryAllocateInfo dst_mem_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &memory_dedicated_info,
++      .allocationSize = dst_reqs.size,
++      .memoryTypeIndex =
++         wsi_select_device_memory_type(wsi, dst_reqs.memoryTypeBits),
++   };
++   result = wsi->AllocateMemory(chain->device, &dst_mem_info,
++                                &chain->alloc, &image->blit.memory);
++   if (result != VK_SUCCESS)
++      return result;
++
++   result = wsi->BindImageMemory(chain->device, image->blit.image,
++                                 image->blit.memory, 0);
++   if (result != VK_SUCCESS)
++      return result;
++
++   /* Export image->blit.memory as the DMA-BUF scanned out by the compositor. */
++   result = wsi_init_image_dmabuf_fd(chain, image, true);
++   if (result != VK_SUCCESS)
++      return result;
++
++   if (use_modifier) {
++      VkImageDrmFormatModifierPropertiesEXT image_mod_props = {
++         .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
++      };
++      result = wsi->GetImageDrmFormatModifierPropertiesEXT(chain->device,
++                                                           image->blit.image,
++                                                           &image_mod_props);
++      if (result != VK_SUCCESS)
++         return result;
++
++      image->drm_modifier = image_mod_props.drmFormatModifier;
++      assert(image->drm_modifier != DRM_FORMAT_MOD_INVALID);
++
++      const struct VkDrmFormatModifierPropertiesEXT *mod_props =
++         get_modifier_props(info, image->drm_modifier);
++      image->num_planes = mod_props->drmFormatModifierPlaneCount;
++
++      for (uint32_t p = 0; p < image->num_planes; p++) {
++         const VkImageSubresource image_subresource = {
++            .aspectMask = VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT << p,
++            .mipLevel = 0,
++            .arrayLayer = 0,
++         };
++         VkSubresourceLayout image_layout;
++         wsi->GetImageSubresourceLayout(chain->device, image->blit.image,
++                                        &image_subresource, &image_layout);
++         image->sizes[p] = image_layout.size;
++         image->row_pitches[p] = image_layout.rowPitch;
++         image->offsets[p] = image_layout.offset;
++      }
++   } else {
++      const VkImageSubresource image_subresource = {
++         .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++         .mipLevel = 0,
++         .arrayLayer = 0,
++      };
++      VkSubresourceLayout image_layout;
++      wsi->GetImageSubresourceLayout(chain->device, image->blit.image,
++                                     &image_subresource, &image_layout);
++
++      image->drm_modifier = DRM_FORMAT_MOD_INVALID;
++      image->num_planes = 1;
++      image->sizes[0] = dst_reqs.size;
++      image->row_pitches[0] = image_layout.rowPitch;
++      image->offsets[0] = 0;
++   }
++
++   return VK_SUCCESS;
++}
++
++static VkResult
++wsi_configure_prerotate_image(const struct wsi_swapchain *chain,
++                              const VkSwapchainCreateInfoKHR *pCreateInfo,
++                              const struct wsi_drm_image_params *params,
++                              struct wsi_image_info *info)
++{
++   const struct wsi_device *wsi = chain->wsi;
++
++   VkResult result = wsi_configure_image(chain, pCreateInfo,
++                                         0 /* handle_types */, info);
++   if (result != VK_SUCCESS)
++      return result;
++
++   info->explicit_sync = params->explicit_sync;
++   info->prerotate_transform = params->prerotate_transform;
++   info->prerotate_dst_extent =
++      (params->prerotate_dst_extent.width > 0 && params->prerotate_dst_extent.height > 0)
++         ? params->prerotate_dst_extent
++         : (VkExtent2D){ pCreateInfo->imageExtent.height, pCreateInfo->imageExtent.width };
++   info->prerotate_dst_format =
++      (params->prerotate_dst_format != VK_FORMAT_UNDEFINED)
++         ? params->prerotate_dst_format
++         : pCreateInfo->imageFormat;
++   const VkFormat dst_format = info->prerotate_dst_format;
++
++   if (params->num_modifier_lists > 0) {
++      assert(wsi->supports_modifiers);
++      struct VkDrmFormatModifierPropertiesListEXT modifier_props_list = {
++         .sType = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
++      };
++      VkFormatProperties2 format_props = {
++         .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
++         .pNext = &modifier_props_list,
++      };
++      wsi->GetPhysicalDeviceFormatProperties2(wsi->pdevice,
++                                              dst_format,
++                                              &format_props);
++      if (modifier_props_list.drmFormatModifierCount > 0) {
++         info->modifier_props =
++            vk_alloc(&chain->alloc,
++                     sizeof(*info->modifier_props) *
++                     modifier_props_list.drmFormatModifierCount,
++                     8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++         if (info->modifier_props == NULL)
++            goto fail_oom;
++
++         modifier_props_list.pDrmFormatModifierProperties = info->modifier_props;
++         wsi->GetPhysicalDeviceFormatProperties2(wsi->pdevice,
++                                                 dst_format,
++                                                 &format_props);
++
++         info->modifier_prop_count = 0;
++         for (uint32_t i = 0; i < modifier_props_list.drmFormatModifierCount; i++) {
++            VkPhysicalDeviceImageDrmFormatModifierInfoEXT mod_info = {
++               .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
++               .drmFormatModifier = info->modifier_props[i].drmFormatModifier,
++               .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++            };
++            VkPhysicalDeviceImageFormatInfo2 format_info = {
++               .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
++               .format = dst_format,
++               .type = VK_IMAGE_TYPE_2D,
++               .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
++               .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
++               .flags = 0,
++            };
++            struct wsi_image_create_info wsi_info = {
++               .sType = VK_STRUCTURE_TYPE_WSI_IMAGE_CREATE_INFO_MESA,
++               .pNext = NULL,
++            };
++            VkImageFormatProperties2 img_fmt_props = {
++               .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
++               .pNext = NULL,
++            };
++            __vk_append_struct(&format_info, &wsi_info);
++            __vk_append_struct(&format_info, &mod_info);
++            result = wsi->GetPhysicalDeviceImageFormatProperties2(wsi->pdevice,
++                                                                  &format_info,
++                                                                  &img_fmt_props);
++            if (result == VK_SUCCESS &&
++                info->prerotate_dst_extent.width <= img_fmt_props.imageFormatProperties.maxExtent.width &&
++                info->prerotate_dst_extent.height <= img_fmt_props.imageFormatProperties.maxExtent.height)
++               info->modifier_props[info->modifier_prop_count++] = info->modifier_props[i];
++         }
++
++         uint32_t max_modifier_count = 0;
++         for (uint32_t l = 0; l < params->num_modifier_lists; l++)
++            max_modifier_count = MAX2(max_modifier_count, params->num_modifiers[l]);
++
++         uint64_t *image_modifiers =
++            vk_alloc(&chain->alloc, sizeof(*image_modifiers) * max_modifier_count,
++                     8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++         if (!image_modifiers)
++            goto fail_oom;
++
++         uint32_t image_modifier_count = 0;
++         for (uint32_t l = 0; l < params->num_modifier_lists; l++) {
++            for (uint32_t i = 0; i < params->num_modifiers[l]; i++) {
++               if (get_modifier_props(info, params->modifiers[l][i]))
++                  image_modifiers[image_modifier_count++] = params->modifiers[l][i];
++            }
++            if (image_modifier_count > 0)
++               break;
++         }
++
++         if (image_modifier_count > 0) {
++            /* Stored in info->drm_mod_list for image->blit.image (not attached to info->create). */
++            info->drm_mod_list = (VkImageDrmFormatModifierListCreateInfoEXT) {
++               .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
++               .drmFormatModifierCount = image_modifier_count,
++               .pDrmFormatModifiers = image_modifiers,
++            };
++         } else {
++            vk_free(&chain->alloc, image_modifiers);
++            goto fail_oom;
++         }
++      }
++   }
++
++   wsi_configure_image_blit_image(chain, info);
++   info->create_mem = wsi_create_prerotate_image_mem;
++
++   return VK_SUCCESS;
++
++fail_oom:
++   wsi_destroy_image_info(chain, info);
++   return VK_ERROR_OUT_OF_HOST_MEMORY;
++}
++
+ VkResult
+ wsi_drm_configure_image(const struct wsi_swapchain *chain,
+                         const VkSwapchainCreateInfoKHR *pCreateInfo,
+@@ -930,7 +1235,11 @@ wsi_drm_configure_image(const struct wsi_swapchain *chain,
+ {
+    assert(params->base.image_type == WSI_IMAGE_TYPE_DRM);
+ 
+-   if (chain->blit.type == WSI_SWAPCHAIN_BUFFER_BLIT) {
++   if (chain->blit.type == WSI_SWAPCHAIN_IMAGE_BLIT) {
++      return wsi_configure_prerotate_image(chain, pCreateInfo,
++                                           params,
++                                           info);
++   } else if (chain->blit.type == WSI_SWAPCHAIN_BUFFER_BLIT) {
+       return wsi_configure_prime_image(chain, pCreateInfo,
+                                        params,
+                                        info);
+diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
+index 3d2cd7d..6d0f97b 100644
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -71,6 +71,11 @@ struct wsi_drm_image_params {
+    uint32_t num_modifier_lists;
+    const uint32_t *num_modifiers;
+    const uint64_t *const *modifiers;
++
++   /* DuoLinux: hardware 2D pre-rotated scanout blit (VK_QCOM_rotated_copy_commands) */
++   VkSurfaceTransformFlagBitsKHR prerotate_transform;
++   VkExtent2D prerotate_dst_extent;
++   VkFormat prerotate_dst_format;
+ };
+ 
+ struct wsi_dxgi_image_params {
+@@ -108,6 +113,11 @@ struct wsi_image_info {
+ 
+    bool prime_use_linear_modifier;
+ 
++   /* DuoLinux: hardware 2D pre-rotated scanout blit target */
++   VkSurfaceTransformFlagBitsKHR prerotate_transform;
++   VkExtent2D prerotate_dst_extent;
++   VkFormat prerotate_dst_format;
++
+    /* Not really part of VkImageCreateInfo but needed to figure out the
+     * number of planes we need to bind.
+     */
+diff --git a/src/vulkan/wsi/wsi_common_wayland.c b/src/vulkan/wsi/wsi_common_wayland.c
+index 8a1e86f..3b67a48 100644
+--- a/src/vulkan/wsi/wsi_common_wayland.c
++++ b/src/vulkan/wsi/wsi_common_wayland.c
+@@ -33,6 +33,7 @@
+ #include <poll.h>
+ #include <sys/mman.h>
+ #include <sys/types.h>
++#include <dlfcn.h>
+ 
+ #include "drm-uapi/drm_fourcc.h"
+ 
+@@ -107,8 +108,14 @@ struct wsi_wl_display {
+    struct wl_event_queue *queue;
+    struct wl_fixes *wl_fixes;
+ 
++   struct wl_compositor *wl_compositor;
++   struct wl_region *opaque_region;
+    struct wl_shm *wl_shm;
+    struct zwp_linux_dmabuf_v1 *wl_dmabuf;
++
++   int32_t rotated_output_transform;
++   uint32_t rotated_output_phys_w;
++   uint32_t rotated_output_phys_h;
+    struct zwp_linux_dmabuf_feedback_v1 *wl_dmabuf_feedback;
+    struct wp_tearing_control_manager_v1 *tearing_control_manager;
+    struct wp_linux_drm_syncobj_manager_v1 *wl_syncobj;
+@@ -187,6 +194,7 @@ struct wsi_wl_surface {
+    struct zwp_linux_dmabuf_feedback_v1 *wl_dmabuf_feedback;
+    struct dmabuf_feedback dmabuf_feedback, pending_dmabuf_feedback;
+    struct vk_instance *instance;
++   bool had_prerotate;
+ };
+ 
+ struct wsi_wl_swapchain {
+@@ -201,6 +209,9 @@ struct wsi_wl_swapchain {
+    struct wl_callback *frame;
+ 
+    VkExtent2D extent;
++   VkExtent2D buffer_extent;
++   int32_t prerotate_wl_transform;
++   bool prerotate_nl_inhibited;
+    VkFormat vk_format;
+    enum wsi_wl_buffer_type buffer_type;
+    uint32_t drm_format;
+@@ -1526,7 +1537,15 @@ registry_handle_global(void *data, struct wl_registry *registry,
+       }
+    }
+ 
+-   if (strcmp(interface, wp_presentation_interface.name) == 0) {
++   if (strcmp(interface, wl_compositor_interface.name) == 0 && !display->wl_compositor) {
++      display->wl_compositor =
++         wl_registry_bind(registry, name, &wl_compositor_interface, MIN2(version, 4));
++      if (display->wl_compositor) {
++         display->opaque_region = wl_compositor_create_region(display->wl_compositor);
++         if (display->opaque_region)
++            wl_region_add(display->opaque_region, 0, 0, INT32_MAX, INT32_MAX);
++      }
++   } else if (strcmp(interface, wp_presentation_interface.name) == 0) {
+       if (version > 1)
+          display->wp_presentation_version = 2;
+       else
+@@ -1593,6 +1612,10 @@ wsi_wl_display_finish(struct wsi_wl_display *display)
+    if (display->wl_fixes)
+       wl_fixes_destroy(display->wl_fixes);
+ #endif
++   if (display->opaque_region)
++      wl_region_destroy(display->opaque_region);
++   if (display->wl_compositor)
++      wl_compositor_destroy(display->wl_compositor);
+    if (display->wl_shm)
+       wl_shm_destroy(display->wl_shm);
+    if (display->wl_syncobj)
+@@ -1615,6 +1638,293 @@ wsi_wl_display_finish(struct wsi_wl_display *display)
+       wl_event_queue_destroy(display->queue);
+ }
+ 
++
++/* DuoLinux: RAII refcounted KWin NightLight inhibitor via dlopen(libdbus-1.so.3).
++ * KWin's NightLight color-tint shader blocks DRM plane-0 direct scanout; holding
++ * a private D-Bus inhibit connection for the lifetime of active pre-rotated
++ * swapchains unlocks 0.00% KWin GPU scanout and auto-restores NightLight on exit. */
++static mtx_t g_duo_nl_mtx;
++static once_flag g_duo_nl_once = ONCE_FLAG_INIT;
++static void *g_duo_nl_dbus_lib = NULL;
++static void *g_duo_nl_dbus_conn = NULL;
++static int g_duo_nl_refcount = 0;
++
++static void
++duo_nl_init_once(void)
++{
++   mtx_init(&g_duo_nl_mtx, mtx_plain);
++}
++
++static void
++duo_wsi_nightlight_ref(void)
++{
++   typedef void (*fn_err_init)(void *);
++   typedef void (*fn_err_free)(void *);
++   typedef void *(*fn_bus_get_priv)(int, void *);
++   typedef void *(*fn_msg_new)(const char *, const char *, const char *, const char *);
++   typedef void *(*fn_send_block)(void *, void *, int, void *);
++   typedef void (*fn_msg_unref)(void *);
++
++   const char *env_nl = getenv("DUO_WSI_NIGHTLIGHT_INHIBIT");
++   if (env_nl && env_nl[0] == '0')
++      return;
++
++   call_once(&g_duo_nl_once, duo_nl_init_once);
++   mtx_lock(&g_duo_nl_mtx);
++   g_duo_nl_refcount++;
++   if (g_duo_nl_refcount == 1 && !g_duo_nl_dbus_conn) {
++      if (!g_duo_nl_dbus_lib)
++         g_duo_nl_dbus_lib = dlopen("libdbus-1.so.3", RTLD_LAZY | RTLD_LOCAL);
++      if (g_duo_nl_dbus_lib) {
++         fn_err_init p_einit = (fn_err_init)dlsym(g_duo_nl_dbus_lib, "dbus_error_init");
++         fn_err_free p_efree = (fn_err_free)dlsym(g_duo_nl_dbus_lib, "dbus_error_free");
++         fn_bus_get_priv p_get = (fn_bus_get_priv)dlsym(g_duo_nl_dbus_lib, "dbus_bus_get_private");
++         fn_msg_new p_mnew = (fn_msg_new)dlsym(g_duo_nl_dbus_lib, "dbus_message_new_method_call");
++         fn_send_block p_send = (fn_send_block)dlsym(g_duo_nl_dbus_lib, "dbus_connection_send_with_reply_and_block");
++         fn_msg_unref p_munrf = (fn_msg_unref)dlsym(g_duo_nl_dbus_lib, "dbus_message_unref");
++         if (p_einit && p_efree && p_get && p_mnew && p_send && p_munrf) {
++            char err_buf[128];
++            memset(err_buf, 0, sizeof(err_buf));
++            p_einit(err_buf);
++            void *conn = p_get(0 /* DBUS_BUS_SESSION */, err_buf);
++            if (conn) {
++               void *msg = p_mnew("org.kde.KWin", "/org/kde/KWin/NightLight",
++                                  "org.kde.KWin.NightLight", "inhibit");
++               if (msg) {
++                  void *rep = p_send(conn, msg, 1000, err_buf);
++                  p_munrf(msg);
++                  if (rep)
++                     p_munrf(rep);
++               }
++               g_duo_nl_dbus_conn = conn;
++            }
++            p_efree(err_buf);
++         }
++      }
++   }
++   mtx_unlock(&g_duo_nl_mtx);
++}
++
++static void
++duo_wsi_nightlight_unref(void)
++{
++   typedef void (*fn_conn_close)(void *);
++   typedef void (*fn_conn_unref)(void *);
++
++   const char *env_nl = getenv("DUO_WSI_NIGHTLIGHT_INHIBIT");
++   if (env_nl && env_nl[0] == '0')
++      return;
++
++   call_once(&g_duo_nl_once, duo_nl_init_once);
++   mtx_lock(&g_duo_nl_mtx);
++   if (g_duo_nl_refcount > 0)
++      g_duo_nl_refcount--;
++   if (g_duo_nl_refcount == 0 && g_duo_nl_dbus_conn && g_duo_nl_dbus_lib) {
++      fn_conn_close p_close = (fn_conn_close)dlsym(g_duo_nl_dbus_lib, "dbus_connection_close");
++      fn_conn_unref p_unref = (fn_conn_unref)dlsym(g_duo_nl_dbus_lib, "dbus_connection_unref");
++      if (p_close)
++         p_close(g_duo_nl_dbus_conn);
++      if (p_unref)
++         p_unref(g_duo_nl_dbus_conn);
++      g_duo_nl_dbus_conn = NULL;
++   }
++   mtx_unlock(&g_duo_nl_mtx);
++}
++
++/* DuoLinux: Probe rotated wl_output(s) on an isolated wl_display_connect(NULL)
++ * so we NEVER bind wl_output on the application's wl_display (preventing
++ * foreign wl_surface.enter events on SDL2/GLFW/Wine). */
++struct wsi_wl_duo_output_probe_entry {
++   struct wl_output *output;
++   int32_t transform;
++   int32_t phys_w;
++   int32_t phys_h;
++};
++
++struct wsi_wl_duo_output_probe {
++   struct wsi_wl_duo_output_probe_entry entries[8];
++   uint32_t count;
++};
++
++static void
++duo_probe_output_geometry(void *data, struct wl_output *wl_output,
++                          int32_t x, int32_t y,
++                          int32_t phys_w, int32_t phys_h,
++                          int32_t subpixel,
++                          const char *make, const char *model,
++                          int32_t transform)
++{
++   struct wsi_wl_duo_output_probe_entry *entry = data;
++   entry->transform = transform;
++}
++
++static void
++duo_probe_output_mode(void *data, struct wl_output *wl_output,
++                      uint32_t flags, int32_t width, int32_t height,
++                      int32_t refresh)
++{
++   struct wsi_wl_duo_output_probe_entry *entry = data;
++   if ((flags & WL_OUTPUT_MODE_CURRENT) && width > 0 && height > 0) {
++      entry->phys_w = width;
++      entry->phys_h = height;
++   }
++}
++
++static void
++duo_probe_output_done(void *data, struct wl_output *wl_output)
++{
++}
++
++static void
++duo_probe_output_scale(void *data, struct wl_output *wl_output, int32_t factor)
++{
++}
++
++static const struct wl_output_listener duo_probe_output_listener = {
++   .geometry = duo_probe_output_geometry,
++   .mode = duo_probe_output_mode,
++   .done = duo_probe_output_done,
++   .scale = duo_probe_output_scale,
++};
++
++static void
++duo_probe_registry_global(void *data, struct wl_registry *registry,
++                          uint32_t name, const char *interface, uint32_t version)
++{
++   struct wsi_wl_duo_output_probe *probe = data;
++   if (strcmp(interface, wl_output_interface.name) == 0 &&
++       probe->count < ARRAY_SIZE(probe->entries)) {
++      struct wl_output *out =
++         wl_registry_bind(registry, name, &wl_output_interface, MIN2(version, 2));
++      if (out) {
++         struct wsi_wl_duo_output_probe_entry *entry = &probe->entries[probe->count++];
++         memset(entry, 0, sizeof(*entry));
++         entry->output = out;
++         entry->transform = WL_OUTPUT_TRANSFORM_NORMAL;
++         wl_output_add_listener(out, &duo_probe_output_listener, entry);
++      }
++   }
++}
++
++static void
++duo_probe_registry_remove(void *data, struct wl_registry *registry, uint32_t name)
++{
++}
++
++static const struct wl_registry_listener duo_probe_registry_listener = {
++   .global = duo_probe_registry_global,
++   .global_remove = duo_probe_registry_remove,
++};
++
++static void
++wsi_wl_probe_rotated_output(struct wsi_wl_display *display)
++{
++   display->rotated_output_transform = WL_OUTPUT_TRANSFORM_NORMAL;
++   display->rotated_output_phys_w = 0;
++   display->rotated_output_phys_h = 0;
++
++   const char *env = getenv("DUO_WSI_PREROTATE");
++   if (env && env[0] == '0')
++      return;
++
++   struct wl_display *probe_dpy = wl_display_connect(NULL);
++   if (!probe_dpy)
++      return;
++
++   struct wsi_wl_duo_output_probe probe;
++   memset(&probe, 0, sizeof(probe));
++
++   struct wl_registry *reg = wl_display_get_registry(probe_dpy);
++   if (reg) {
++      wl_registry_add_listener(reg, &duo_probe_registry_listener, &probe);
++      wl_display_roundtrip(probe_dpy);
++      wl_display_roundtrip(probe_dpy);
++
++      int64_t best_pixels = 0;
++      for (uint32_t i = 0; i < probe.count; i++) {
++         struct wsi_wl_duo_output_probe_entry *e = &probe.entries[i];
++         if ((e->transform == WL_OUTPUT_TRANSFORM_90 ||
++              e->transform == WL_OUTPUT_TRANSFORM_270) &&
++             e->phys_w > 0 && e->phys_h > 0 && e->phys_w < e->phys_h) {
++            int64_t px = (int64_t)e->phys_w * (int64_t)e->phys_h;
++            if (px > best_pixels) {
++               best_pixels = px;
++               display->rotated_output_transform = e->transform;
++               display->rotated_output_phys_w = (uint32_t)e->phys_w;
++               display->rotated_output_phys_h = (uint32_t)e->phys_h;
++            }
++         }
++         wl_output_destroy(e->output);
++      }
++      wl_registry_destroy(reg);
++   }
++   wl_display_disconnect(probe_dpy);
++}
++
++static bool
++wsi_wl_should_prerotate(const struct wsi_device *wsi_device,
++                        const struct wsi_wl_display *display,
++                        const VkSwapchainCreateInfoKHR *pCreateInfo,
++                        int32_t *out_wl_transform,
++                        VkSurfaceTransformFlagBitsKHR *out_vk_transform,
++                        VkExtent2D *out_dst_extent)
++{
++   const char *env = getenv("DUO_WSI_PREROTATE");
++   if (env && env[0] == '0')
++      return false;
++
++   if (wsi_device->sw || !wsi_device->CmdBlitImage2 || !display->same_gpu)
++      return false;
++
++   if (display->rotated_output_transform != WL_OUTPUT_TRANSFORM_90 &&
++       display->rotated_output_transform != WL_OUTPUT_TRANSFORM_270)
++      return false;
++
++   /* Strictly skip apps that already request non-identity preTransform or
++    * protected/layered swapchains. */
++   if (pCreateInfo->preTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ||
++       pCreateInfo->imageArrayLayers != 1 ||
++       (pCreateInfo->flags & VK_SWAPCHAIN_CREATE_PROTECTED_BIT_KHR))
++      return false;
++
++   /* Require landscape swapchain extent (width > height). Apps that already
++    * self-prerotate on Wayland (RetroArch, PPSSPP) create portrait swapchains
++    * (e.g. 1080x1920) and are therefore 100% untouched (zero double rotation). */
++   const uint32_t w = pCreateInfo->imageExtent.width;
++   const uint32_t h = pCreateInfo->imageExtent.height;
++   if (w <= h || w < 640 || h < 360)
++      return false;
++
++   /* Physical portrait panel (e.g. 1080x1920) -> logical landscape (1920x1080).
++    * Allow up to 2x logical size to cover legacy integer-scale (scale=2 -> 2400x1350)
++    * fullscreen Wayland clients such as vkmark --fullscreen. */
++   const uint32_t log_w = display->rotated_output_phys_h;
++   const uint32_t log_h = display->rotated_output_phys_w;
++   if (log_w == 0 || log_h == 0)
++      return false;
++
++   if (w > log_w * 2 || h > log_h * 2)
++      return false;
++
++   /* Match rotated output's landscape aspect ratio within 2% (e.g. 16:9 on DSI-1:
++    * 2400x1350, 1920x1080, 1280x720, 1200x675, 1024x576, 960x540), excluding
++    * 4:3 DP-1 surfaces (1280x960, 800x600) and arbitrary non-fullscreen windows. */
++   const int64_t lhs = (int64_t)w * (int64_t)log_h;
++   const int64_t rhs = (int64_t)h * (int64_t)log_w;
++   const int64_t diff = lhs >= rhs ? (lhs - rhs) : (rhs - lhs);
++   if (diff * 50 > lhs)
++      return false;
++
++   /* Wayland WL_OUTPUT_TRANSFORM_90 is 90 deg CCW == Vulkan 270 deg CW.
++    * Wayland WL_OUTPUT_TRANSFORM_270 is 270 deg CCW == Vulkan 90 deg CW. */
++   *out_wl_transform = display->rotated_output_transform;
++   *out_vk_transform = (display->rotated_output_transform == WL_OUTPUT_TRANSFORM_90)
++                          ? VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR
++                          : VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR;
++   *out_dst_extent = (VkExtent2D){ h, w };
++   return true;
++}
++
+ static VkResult
+ wsi_wl_display_init(struct wsi_wayland *wsi_wl,
+                     struct wsi_wl_display *display,
+@@ -1661,6 +1971,8 @@ wsi_wl_display_init(struct wsi_wayland *wsi_wl,
+ 
+    /* Round-trip to get wl_shm and zwp_linux_dmabuf_v1 globals */
+    wl_display_roundtrip_queue(display->wl_display, display->queue);
++   if (!display->sw)
++      wsi_wl_probe_rotated_output(display);
+    if (!display->wl_dmabuf && !display->wl_shm) {
+       result = VK_ERROR_SURFACE_LOST_KHR;
+       goto fail_registry;
+@@ -3415,11 +3727,20 @@ wsi_wl_swapchain_queue_present(struct wsi_swapchain *wsi_chain,
+    }
+ 
+    assert(image_index < chain->base.image_count);
++   if (chain->prerotate_wl_transform != WL_OUTPUT_TRANSFORM_NORMAL) {
++      wl_surface_set_buffer_transform(wsi_wl_surface->wayland_surface.wrapper,
++                                      chain->prerotate_wl_transform);
++      if (wsi_wl_surface->display->opaque_region) {
++         wl_surface_set_opaque_region(wsi_wl_surface->wayland_surface.wrapper,
++                                      wsi_wl_surface->display->opaque_region);
++      }
++   }
+    wl_surface_attach(wsi_wl_surface->wayland_surface.wrapper,
+                      chain->images[image_index].wayland_buffer.buffer, 0, 0);
+ 
+    if (wl_surface_get_version(wsi_wl_surface->wayland_surface.wrapper) >= WL_SURFACE_DAMAGE_BUFFER_SINCE_VERSION) {
+-      if (damage && damage->pRectangles && damage->rectangleCount > 0) {
++      if (chain->prerotate_wl_transform == WL_OUTPUT_TRANSFORM_NORMAL &&
++          damage && damage->pRectangles && damage->rectangleCount > 0) {
+          for (unsigned i = 0; i < damage->rectangleCount; i++) {
+             const VkRectLayerKHR *rect = &damage->pRectangles[i];
+             assert(rect->layer == 0);
+@@ -3689,8 +4010,8 @@ wsi_wl_image_init(struct wsi_wl_swapchain *chain,
+ 
+       struct wl_buffer *buffer =
+          zwp_linux_buffer_params_v1_create_immed(params,
+-                                                 chain->extent.width,
+-                                                 chain->extent.height,
++                                                 chain->buffer_extent.width,
++                                                 chain->buffer_extent.height,
+                                                  chain->drm_format,
+                                                  0);
+       zwp_linux_buffer_params_v1_destroy(params);
+@@ -3755,6 +4076,10 @@ static void
+ wsi_wl_swapchain_chain_free(struct wsi_wl_swapchain *chain,
+                             const VkAllocationCallbacks *pAllocator)
+ {
++   if (chain->prerotate_nl_inhibited) {
++      duo_wsi_nightlight_unref();
++      chain->prerotate_nl_inhibited = false;
++   }
+    /* Force wayland-client to release fd sent during the swapchain
+     * creation (see MAX_FDS_OUT) to avoid filling up VRAM with
+     * released buffers.
+@@ -3943,6 +4268,11 @@ wsi_wl_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+    struct wsi_drm_image_params drm_image_params;
+    uint32_t num_drm_modifiers = 0;
+    const uint64_t *drm_modifiers = NULL;
++   int32_t prerotate_wl_transform = WL_OUTPUT_TRANSFORM_NORMAL;
++   VkSurfaceTransformFlagBitsKHR prerotate_vk_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
++   VkExtent2D prerotate_dst_extent = pCreateInfo->imageExtent;
++   VkFormat prerotate_dst_format = pCreateInfo->imageFormat;
++   bool prerotate_has_opaque_fmt = false;
+    if (wsi_device->sw) {
+       cpu_image_params = (struct wsi_cpu_image_params) {
+          .base.image_type = WSI_IMAGE_TYPE_CPU,
+@@ -3976,6 +4306,7 @@ wsi_wl_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+             f = find_format(&chain->wsi_wl_surface->display->formats,
+                             pCreateInfo->imageFormat);
+          if (f != NULL) {
++            prerotate_has_opaque_fmt = (f->flags & WSI_WL_FMT_OPAQUE) != 0;
+             num_drm_modifiers = u_vector_length(&f->modifiers);
+             drm_modifiers = u_vector_tail(&f->modifiers);
+             if (num_drm_modifiers > 0)
+@@ -3986,6 +4317,42 @@ wsi_wl_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+             drm_image_params.modifiers = &drm_modifiers;
+          }
+       }
++      if (wsi_wl_should_prerotate(wsi_device, wsi_wl_surface->display,
++                                  pCreateInfo, &prerotate_wl_transform,
++                                  &prerotate_vk_transform,
++                                  &prerotate_dst_extent)) {
++         /* MSM DPU plane-0 cannot scan out 64-bit XB48/XB4H (R16G16B16A16)
++          * buffers chosen by libmpv/libplacebo. Convert to 32-bit XR24 UBWC
++          * in the same single-pass A6XX_2D rotated hardware blit! */
++         if (pCreateInfo->imageFormat == VK_FORMAT_R16G16B16A16_UNORM ||
++             pCreateInfo->imageFormat == VK_FORMAT_R16G16B16A16_SFLOAT) {
++            struct wsi_wl_format *f8 = NULL;
++            if (wsi_wl_surface->wl_dmabuf_feedback)
++               f8 = pick_format_from_surface_dmabuf_feedback(wsi_wl_surface,
++                                                             VK_FORMAT_B8G8R8A8_UNORM);
++            if (f8 == NULL)
++               f8 = find_format(&chain->wsi_wl_surface->display->formats,
++                                VK_FORMAT_B8G8R8A8_UNORM);
++            if (f8 != NULL && (f8->flags & WSI_WL_FMT_OPAQUE)) {
++               prerotate_dst_format = VK_FORMAT_B8G8R8A8_UNORM;
++               prerotate_has_opaque_fmt = true;
++               num_drm_modifiers = u_vector_length(&f8->modifiers);
++               drm_modifiers = u_vector_tail(&f8->modifiers);
++               drm_image_params.num_modifier_lists = num_drm_modifiers > 0 ? 1 : 0;
++               drm_image_params.num_modifiers = &num_drm_modifiers;
++               drm_image_params.modifiers = &drm_modifiers;
++            }
++         }
++         drm_image_params.prerotate_transform = prerotate_vk_transform;
++         drm_image_params.prerotate_dst_extent = prerotate_dst_extent;
++         drm_image_params.prerotate_dst_format = prerotate_dst_format;
++         /* Ensure >= 4 images when scanning out directly to DRM plane-0 so
++          * KMS-pinned buffers never stall vkAcquireNextImageKHR. */
++         if (num_images < 4 && present_mode == VK_PRESENT_MODE_MAILBOX_KHR)
++            num_images = 4;
++         else if (num_images < 3)
++            num_images = 3;
++      }
+       buffer_type = WSI_WL_BUFFER_NATIVE;
+       image_params = &drm_image_params.base;
+    }
+@@ -3997,6 +4364,11 @@ wsi_wl_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+ 
+    bool alpha = pCreateInfo->compositeAlpha ==
+                       VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
++   if (prerotate_wl_transform != WL_OUTPUT_TRANSFORM_NORMAL && prerotate_has_opaque_fmt) {
++      /* Force opaque DRM fourcc (XR24/XB24/XR30/XB30) so KWin promotes to DRM plane-0
++       * even when Wine/DXVK/SDL passes PRE_MULTIPLIED compositeAlpha. */
++      alpha = false;
++   }
+ 
+    chain->base.destroy = wsi_wl_swapchain_destroy;
+    chain->base.get_wsi_image = wsi_wl_swapchain_get_wsi_image;
+@@ -4023,11 +4395,38 @@ wsi_wl_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+    chain->base.image_count = num_images;
+    chain->base.set_hdr_metadata = wsi_wl_swapchain_set_hdr_metadata;
+    chain->extent = pCreateInfo->imageExtent;
++   chain->prerotate_wl_transform = prerotate_wl_transform;
++   chain->buffer_extent = (prerotate_wl_transform != WL_OUTPUT_TRANSFORM_NORMAL)
++                             ? prerotate_dst_extent
++                             : pCreateInfo->imageExtent;
++   if (prerotate_wl_transform != WL_OUTPUT_TRANSFORM_NORMAL) {
++      wsi_wl_surface->had_prerotate = true;
++      wl_surface_set_buffer_transform(wsi_wl_surface->wayland_surface.wrapper,
++                                      prerotate_wl_transform);
++      if (wsi_wl_surface->display->opaque_region) {
++         wl_surface_set_opaque_region(wsi_wl_surface->wayland_surface.wrapper,
++                                      wsi_wl_surface->display->opaque_region);
++      }
++      duo_wsi_nightlight_ref();
++      chain->prerotate_nl_inhibited = true;
++   } else if (wsi_wl_surface->had_prerotate) {
++      /* Only reset transform if resizing to a non-prerotated landscape/square window.
++       * Never clobber portrait self-prerotated apps (RetroArch/PPSSPP 1080x1920)! */
++      if (pCreateInfo->imageExtent.width >= pCreateInfo->imageExtent.height) {
++         wl_surface_set_buffer_transform(wsi_wl_surface->wayland_surface.wrapper,
++                                         WL_OUTPUT_TRANSFORM_NORMAL);
++      }
++      wsi_wl_surface->had_prerotate = false;
++   }
+    chain->vk_format = pCreateInfo->imageFormat;
+    chain->buffer_type = buffer_type;
+    if (buffer_type == WSI_WL_BUFFER_NATIVE) {
++      const VkFormat scanout_vk_fmt =
++         (prerotate_wl_transform != WL_OUTPUT_TRANSFORM_NORMAL)
++            ? prerotate_dst_format
++            : chain->vk_format;
+       chain->drm_format = wl_drm_format_for_vk_format(wsi_device,
+-                                                      chain->vk_format, alpha);
++                                                      scanout_vk_fmt, alpha);
+    } else {
+       chain->shm_format = wl_shm_format_for_vk_format(wsi_device,
+                                                       chain->vk_format, alpha);
+@@ -4129,6 +4528,20 @@ wsi_wl_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+       chain->images[i].busy = false;
+    }
+ 
++   if (chain->prerotate_wl_transform != WL_OUTPUT_TRANSFORM_NORMAL) {
++      const char *dbg = getenv("DUO_WSI_PREROTATE_DEBUG");
++      if (dbg && dbg[0] != '0') {
++         fprintf(stderr,
++                 "[DUO_WSI_PREROTATE] active: app=%ux%u -> scanout=%ux%u wl_tr=%d vk_tr=0x%x vk_fmt=%u drm_fmt=0x%08x mod=0x%llx alpha=%d\n",
++                 chain->extent.width, chain->extent.height,
++                 chain->buffer_extent.width, chain->buffer_extent.height,
++                 chain->prerotate_wl_transform, (unsigned)prerotate_vk_transform,
++                 (unsigned)chain->vk_format, (unsigned)chain->drm_format,
++                 (unsigned long long)chain->images[0].base.drm_modifier,
++                 (int)alpha);
++      }
++   }
++
+    chain->present_ids.valid_refresh_nsec = false;
+    chain->present_ids.refresh_nsec = 0;
+ 
