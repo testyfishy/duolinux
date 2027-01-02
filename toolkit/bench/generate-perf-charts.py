@@ -217,15 +217,17 @@ def generate_progression_chart() -> None:
     j_dram = load_json("dram_post_opt.json")
     j_m9 = load_json("cpu_post_m9.json")
     j_w4 = load_json("cpu_post_w4.json")
+    j_v050 = load_json("cpu_post_v050.json")
     j_sys_p2b = load_json("system_post_phase2b.json")
     j_sys_m9 = load_json("system_post_m9.json")
     j_sys_w4 = load_json("system_post_w4.json")
+    j_sys_v050 = load_json("system_post_v050.json")
 
     runs_m3_m8 = [j_pre, j_ind, j_nov, j_p2b, j_all6, j_deep]
     runs_m3_m9 = runs_m3_m8 + [j_m9]
 
-    # Shared X-axis milestones (0..15)
-    xs = list(range(16))
+    # Shared X-axis milestones (0..16)
+    xs = list(range(17))
     milestone_labels = [
         "M0 · Dec 02\nBaseline\nMesa 25.0.7",
         "M1 · Dec 04\nMesa 26.3.1\nGlobal Defaults",
@@ -243,6 +245,7 @@ def generate_progression_chart() -> None:
         "W5 · Dec 17\nCodegen Frontier\nSP=2 · ext-tsp",
         "W6–W9 · Dec 19\nFull-Stack W9\nPGO · Boot 13.5s",
         "W10 · Dec 24\nWSI 0013 5-Buf\nZero-Spin 19.4K★",
+        "v0.5 · Jan 01\nK7.3.11 · M26.3.3\nDXVK 3.2.1 · D2612",
     ]
 
     # ------------------------------------------------------------------
@@ -268,30 +271,36 @@ def generate_progression_chart() -> None:
     w9_max_phys = 14046   # 44.59 FPS ★ ALL-TIME FULL-SUITE PHYSICS RECORD (W9 cold boot)
     w10_bal_phys = 13910  # 44.16 FPS (W10 Balanced full-suite)
 
+    v050_3dm = j_sys_v050["threedmark_ice_storm_native_wayland"]
+    v050_bal_ov = int(v050_3dm["balanced"]["overall_score"])                 # 19,071
+    v050_max_ov = int(v050_3dm["max"]["combined_warm_peak"]["overall_score"]) # 19,080
+    v050_max_gfx = int(v050_3dm["max"]["combined_warm_peak"]["graphics_score"]) # 21,461
+    v050_bal_phys = int(v050_3dm["balanced"]["physics_score"])               # 13,948
+
     max_overall = (
         [8755, 12561, 13319]
         + [r["stage6_3dmark_ice_storm"]["max"]["scores"]["overall_score"] for r in runs_m3_m8]
-        + [m9_max_ov, 17526, 17780, 17778, 18100, 18612, 19204]
+        + [m9_max_ov, 17526, 17780, 17778, 18100, 18612, 19204, v050_max_ov]
     )
     max_graphics = (
         [9549, 14637, 16088]
         + [r["stage6_3dmark_ice_storm"]["max"]["scores"]["graphics_score"] for r in runs_m3_m8]
-        + [m9_max_gfx, 19321, 19743, 19673, 19870, 20590, 21873]
+        + [m9_max_gfx, 19321, 19743, 19673, 19870, 20590, 21873, v050_max_gfx]
     )
     bal_overall = (
         [None, None, 12344]
         + [r["stage6_3dmark_ice_storm"]["balanced"]["scores"]["overall_score"] for r in runs_m3_m8]
-        + [m9_bal_ov, 17268, 17809, 17634, 18104, 18406, 19404]
+        + [m9_bal_ov, 17268, 17809, 17634, 18104, 18406, 19404, v050_bal_ov]
     )
     max_physics = (
         [None, None, 8312]
         + [r["stage6_3dmark_ice_storm"]["max"]["scores"]["physics_score"] for r in runs_m3_m8]
-        + [m9_max_phys, 13226, 13437, w4_max_phys, w5_peak_phys, w9_max_phys, w10_bal_phys]
+        + [m9_max_phys, 13226, 13437, w4_max_phys, w5_peak_phys, w9_max_phys, w10_bal_phys, v050_bal_phys]
     )
 
     # ------------------------------------------------------------------
     # Panel 2: Cross-System Speedup Multiplier vs. Baseline (1.0x)
-    #   Now connected directly to verified W4 JSONs (cpu_post_w4.json + system_post_w4.json)!
+    #   Connected directly to verified W4 & v0.5.0 JSONs!
     # ------------------------------------------------------------------
     def med(run: dict, key: str) -> float:
         return float(run["summary"][key]["median"])
@@ -306,25 +315,31 @@ def generate_progression_chart() -> None:
     w4_evfd = med(j_w4, "stages.stage3_sched_dvfs_idle.metrics.ctx_switch.eventfd_8t_ring_us_hop")
     w4_ptr64 = med(j_w4, "stages.stage1_cache_tlb_ipc.metrics.ptr_chase_ns.64mb")
 
-    syscall_mult = [None, None, None] + [getpid_vals[0] / v for v in getpid_vals] + [None, None, getpid_vals[0] / w4_getpid, None, None, None]
-    pf1t_mult = [None, None, None] + [v / pf1t_vals[0] for v in pf1t_vals] + [None, None, w4_pf1t / pf1t_vals[0], None, None, None]
-    evfd_mult = [None, None, None] + [evfd_vals[0] / v for v in evfd_vals] + [None, None, evfd_vals[0] / w4_evfd, None, None, None]
-    ptr64_mult = [None, None, None] + [ptr64_vals[0] / v for v in ptr64_vals] + [None, None, ptr64_vals[0] / w4_ptr64, None, None, None]
+    v5_getpid = med(j_v050, "stages.stage4_syscall_ipc_futex.metrics.getpid_syscall_ns")
+    v5_pf1t = med(j_v050, "stages.stage2_memory_vm_zram.metrics.page_fault_64mb.1t_k_faults_s")
+    v5_evfd = med(j_v050, "stages.stage3_sched_dvfs_idle.metrics.ctx_switch.eventfd_8t_ring_us_hop")
+    v5_ptr64 = med(j_v050, "stages.stage1_cache_tlb_ipc.metrics.ptr_chase_ns.64mb")
+
+    syscall_mult = [None, None, None] + [getpid_vals[0] / v for v in getpid_vals] + [None, None, getpid_vals[0] / w4_getpid, None, None, None, getpid_vals[0] / v5_getpid]
+    pf1t_mult = [None, None, None] + [v / pf1t_vals[0] for v in pf1t_vals] + [None, None, w4_pf1t / pf1t_vals[0], None, None, None, v5_pf1t / pf1t_vals[0]]
+    evfd_mult = [None, None, None] + [evfd_vals[0] / v for v in evfd_vals] + [None, None, evfd_vals[0] / w4_evfd, None, None, None, evfd_vals[0] / v5_evfd]
+    ptr64_mult = [None, None, None] + [ptr64_vals[0] / v for v in ptr64_vals] + [None, None, ptr64_vals[0] / w4_ptr64, None, None, None, ptr64_vals[0] / v5_ptr64]
 
     gl_p2b = float(j_sys_p2b["gpu_benchmarks"]["glmark2_es2_wayland_2023_01"]["onscreen_phong_nightlight_inhibited_balanced_fps"])
     gl_m9 = float(j_sys_m9["gpu_benchmarks"]["glmark2_es2_wayland_2023_01"]["onscreen_phong_nightlight_inhibited_balanced_fps"])
-    gl_raw = [95.0, None, 154.0, None, 154.0, 154.0, gl_p2b, 630.0, None, gl_m9, None, None, None, None, None, None]
+    gl_raw = [95.0, None, 154.0, None, 154.0, 154.0, gl_p2b, 630.0, None, gl_m9, None, None, None, None, None, None, None]
     gl_mult = [None if v is None else v / gl_raw[0] for v in gl_raw]
 
     init_base = 3991.0
     init_m9 = float(j_sys_m9["steam_and_arm64ec"]["duobench_d3d11_x64_1200x675_10p"]["k1_warm_init_ref"]["init_ms"])
     init_w4 = float(j_sys_w4["steam_and_arm64ec"]["duobench_d3d11_x64_1200x675_10p"]["balanced"]["init_ms"])
-    init_raw = [None, None, None, init_base, None, None, 850.18, 605.46, None, init_m9, None, None, init_w4, None, None, None]
+    init_v5 = float(j_sys_v050["dxvk_321_duobench_1280x720"]["duobench_d3d11_x64_10p"]["balanced"]["init_ms"])
+    init_raw = [None, None, None, init_base, None, None, 850.18, 605.46, None, init_m9, None, None, init_w4, None, None, None, init_v5]
     init_mult = [None if v is None else init_base / v for v in init_raw]
 
     d3d11_m9 = float(j_sys_m9["steam_and_arm64ec"]["duobench_d3d11_x64_1200x675_10p"]["balanced"]["avg_fps"])
     d3d11_w4 = float(j_sys_w4["steam_and_arm64ec"]["duobench_d3d11_x64_1200x675_10p"]["max"]["avg_fps"])
-    d3d11_raw = [12.39, 14.11, 25.41, None, 25.40, 25.20, 25.31, 25.37, None, d3d11_m9, None, None, d3d11_w4, None, None, None]
+    d3d11_raw = [12.39, 14.11, 25.41, None, 25.40, 25.20, 25.31, 25.37, None, d3d11_m9, None, None, d3d11_w4, None, None, None, None]
     d3d11_mult = [None if v is None else v / d3d11_raw[0] for v in d3d11_raw]
 
     fig, (ax1, ax2) = plt.subplots(
@@ -353,18 +368,18 @@ def generate_progression_chart() -> None:
     fig.text(
         0.062,
         0.919,
-        "Shared-timeline progression from Mesa 25.0.7 baseline (M0) to Wave 10 WSI 0013 5-Buffer Direct Scanout (3DMark 19,404 Bal ★ · 21,873 Gfx ★ · 19,204 Max · Phys 14,046 ★ · 13.5s Boot)  ·  "
+        "Shared-timeline progression from Mesa 25.0.7 baseline (M0) to v0.5.0 (Kernel 7.3.11 · Mesa 26.3.3 PGO · DXVK 3.2.1 · Dolphin 2612 · Box64 0.4.6 · 3DMark pk 19,404 / 21,873 Gfx)  ·  "
         "0 faults · 23/23 & 52/52 PASS",
         color=TEXT_SEC,
-        fontsize=8.5,
+        fontsize=8.2,
         va="center",
         ha="left",
     )
 
     for ax in (ax1, ax2):
         ax.set_facecolor(BG_AX)
-        ax.set_xlim(-0.34, 15.28)
-        ax.axvspan(2.55, 15.28, color="#1C2636", alpha=0.35, zorder=0)
+        ax.set_xlim(-0.34, 16.28)
+        ax.axvspan(2.55, 16.28, color="#1C2636", alpha=0.35, zorder=0)
         for x in xs:
             ax.axvline(x, color=GRID_COL, linewidth=0.85, linestyle=":", alpha=0.8, zorder=1)
         ax.yaxis.grid(True, color=GRID_COL, linewidth=0.85, alpha=0.85, zorder=1)
@@ -379,7 +394,7 @@ def generate_progression_chart() -> None:
     # TOP PANEL — 3DMark Ice Storm Progression
     # ==================================================================
     ax1.set_title(
-        "3DMark Ice Storm Score Progression  (Wine 11.16 ARM64EC + FEX main 0013 + DXVK 2.7.1 UMA + Mesa 26.3.2-w9-pgo 0013 + Kernel 7.3.9 · Higher is Better)",
+        "3DMark Ice Storm Score Progression  (Wine 11.16 ARM64EC + FEX main 0013 + DXVK 3.2.1 + Mesa 26.3.3-lto 0015 + Kernel 7.3.11 · Higher is Better)",
         loc="left",
         fontsize=10.6,
         fontweight="bold",
@@ -393,7 +408,7 @@ def generate_progression_chart() -> None:
 
     # Era header banners cleanly placed in headroom above 22,400
     ax1.text(1.18, 23250, "GPU, MESA 26.3.1 & WSI WAVE", color=TEXT_MUT, fontsize=7.6, fontweight="bold", ha="center", va="center", zorder=2)
-    ax1.text(8.90, 23250, "CPU ARCHITECTURE, BOOT/DTB, ALL-6 LEVERS, M9, PHASES A–C & WAVES 1–10 SILICON, WSI 0013 & FULL-STACK FRONTIER", color="#8AB4E8", fontsize=7.6, fontweight="bold", ha="center", va="center", zorder=2)
+    ax1.text(9.40, 23250, "CPU ARCHITECTURE, BOOT/DTB, ALL-6, M9, PHASES A–C, WAVES 1–14 & v0.5.0 FOUR-PILLAR STACK", color="#8AB4E8", fontsize=7.6, fontweight="bold", ha="center", va="center", zorder=2)
 
     # Reference line for old M3 Max (13,221)
     ax1.axhline(13221, color=C_AMBER, linestyle=(0, (4, 4)), linewidth=1.0, alpha=0.40, zorder=2)
@@ -409,21 +424,21 @@ def generate_progression_chart() -> None:
         zorder=3,
     )
 
-    ep_gfx = plot_verified_series(ax1, xs, max_graphics, color=C_EMERALD, label="Graphics Score (W10 21,873 ★ World Record)", marker="s", linewidth=2.5)
+    ep_gfx = plot_verified_series(ax1, xs, max_graphics, color=C_EMERALD, label=f"Graphics Score (W10 21,873 ★ / v0.5 {v050_max_gfx:,})", marker="s", linewidth=2.5)
     ep_max = plot_verified_series(
-        ax1, xs, max_overall, color=C_CYAN, label="Overall — Max (2016/950 MHz, W10 19,204)", marker="o", linewidth=3.0, markersize=7.5, fill_alpha=0.06, fill_base=6400
+        ax1, xs, max_overall, color=C_CYAN, label=f"Overall — Max (W10 19,204 / v0.5 {v050_max_ov:,})", marker="o", linewidth=3.0, markersize=7.5, fill_alpha=0.06, fill_base=6400
     )
-    ep_bal = plot_verified_series(ax1, xs, bal_overall, color=C_AMBER, label="Overall — Balanced Quiet (PWM 31%, W10 19,404 ★)", marker="D", linewidth=2.6)
-    ep_phys = plot_verified_series(ax1, xs, max_physics, color=C_VIOLET, label=f"Physics Score — 4× A73 (W5 {w5_peak_phys:,.0f} / W10 {w10_bal_phys:,.0f})", marker="^", linewidth=2.6)
+    ep_bal = plot_verified_series(ax1, xs, bal_overall, color=C_AMBER, label=f"Overall — Balanced Quiet (W10 19,404 ★ / v0.5 {v050_bal_ov:,})", marker="D", linewidth=2.6)
+    ep_phys = plot_verified_series(ax1, xs, max_physics, color=C_VIOLET, label=f"Physics Score — 4× A73 (pk {w5_peak_phys:,} / v0.5 {v050_bal_phys:,})", marker="^", linewidth=2.6)
 
     # Right-margin endpoint pills (cleanly spaced, zero collisions)
     pct_gfx = (ep_gfx[1] / max_graphics[0] - 1.0) * 100.0
     pct_bal = (ep_bal[1] / max_overall[0] - 1.0) * 100.0
     pct_max = (ep_max[1] / max_overall[0] - 1.0) * 100.0
-    add_endpoint_pill(ax1, ep_gfx[0], ep_gfx[1], f"Graphics · {ep_gfx[1]:,.0f} ★ (+{pct_gfx:.0f}%)", C_EMERALD, y_text=22000, x_text=15.38)
-    add_endpoint_pill(ax1, ep_bal[0], ep_bal[1], f"Balanced · {ep_bal[1]:,.0f} ★ (+{pct_bal:.0f}%)", C_AMBER, y_text=19700, x_text=15.38)
-    add_endpoint_pill(ax1, ep_max[0], ep_max[1], f"Max Overall · {ep_max[1]:,.0f} (+{pct_max:.0f}%)", C_CYAN, y_text=17400, x_text=15.38)
-    add_endpoint_pill(ax1, ep_phys[0], ep_phys[1], f"Physics · {ep_phys[1]:,.0f} (pk {w5_peak_phys:,})", C_VIOLET, y_text=14250, x_text=15.38)
+    add_endpoint_pill(ax1, ep_gfx[0], ep_gfx[1], f"Graphics · {ep_gfx[1]:,.0f} (pk 21,873★)", C_EMERALD, y_text=21800, x_text=16.38, fontsize=8.3)
+    add_endpoint_pill(ax1, ep_bal[0], ep_bal[1], f"Balanced · {ep_bal[1]:,.0f} (pk 19,404★)", C_AMBER, y_text=19500, x_text=16.38, fontsize=8.3)
+    add_endpoint_pill(ax1, ep_max[0], ep_max[1], f"Max Overall · {ep_max[1]:,.0f} (+{pct_max:.0f}%)", C_CYAN, y_text=17200, x_text=16.38, fontsize=8.3)
+    add_endpoint_pill(ax1, ep_phys[0], ep_phys[1], f"Physics · {ep_phys[1]:,.0f} (pk {w5_peak_phys:,})", C_VIOLET, y_text=14200, x_text=16.38, fontsize=8.3)
 
     # Start-point & key waypoint labels
     ax1.text(0.0, 10080, "9,549", color=C_EMERALD, fontsize=8.4, fontweight="bold", ha="center", va="bottom", zorder=6)
@@ -482,11 +497,11 @@ def generate_progression_chart() -> None:
         zorder=7,
     )
     ax1.annotate(
-        "W10 WSI 0013 5-Buf Direct Scanout (Dec 24):\nBal 19,404 ★ · Gfx 21,873 ★ (GT2 101.1 ★)\nMax 19,204 · PWM 31% · 62°C · Zero-Spin",
-        xy=(15, 21873),
-        xytext=(10.95, 11350),
+        "W10–v0.5.0 (Dec 24 – Jan 01):\nW10 Pk 19,404 ★ / Gfx 21,873 ★\nv0.5: K7.3.11 · M26.3.3 · DXVK 3.2.1 · 74 CVEs",
+        xy=(16, v050_max_gfx),
+        xytext=(11.35, 11350),
         color=TEXT_PRI,
-        fontsize=7.9,
+        fontsize=7.6,
         ha="center",
         va="center",
         bbox=dict(boxstyle="round,pad=0.30,rounding_size=0.32", facecolor="#161B22", edgecolor=C_EMERALD, linewidth=1.15, alpha=0.96),
@@ -536,14 +551,14 @@ def generate_progression_chart() -> None:
     ep_pt = plot_verified_series(ax2, xs, ptr64_mult, color=C_AMBER, label="DRAM Latency Speedup (64 MB Ptr)", marker="v", linewidth=2.4)
     ep_d3 = plot_verified_series(ax2, xs, d3d11_mult, color=C_TEAL, label="D3D11 Game FPS (duobench)", marker="X", linewidth=2.4)
 
-    # Evenly spaced log-scale right-edge pills (ZERO overlap, updated from cpu_post_w4 + system_post_w4!)
-    add_endpoint_pill(ax2, ep_sys[0], ep_sys[1], f"Syscall (getpid) · {ep_sys[1]:.0f}× ({w4_getpid:.1f} ns ★)", C_CYAN, y_text=245.0, x_text=15.38, fontsize=8.5)
-    add_endpoint_pill(ax2, ep_pf[0], ep_pf[1], f"Page Fault 1T · {ep_pf[1]:.1f}×", C_EMERALD, y_text=102.0, x_text=15.38, fontsize=8.5)
-    add_endpoint_pill(ax2, ep_ev[0], ep_ev[1], f"IPC / EventFD 8T · {ep_ev[1]:.1f}×", C_VIOLET, y_text=43.0, x_text=15.38, fontsize=8.5)
-    add_endpoint_pill(ax2, ep_in[0], ep_in[1], f"D3D11 Launch · {ep_in[1]:.1f}× ({init_w4:.0f} ms ★)", C_ORANGE, y_text=17.5, x_text=15.38, fontsize=8.5)
-    add_endpoint_pill(ax2, ep_gl[0], ep_gl[1], f"GLES phong · {ep_gl[1]:.2f}× (off +7.9%)", C_ROSE, y_text=7.2, x_text=15.38, fontsize=8.5)
-    add_endpoint_pill(ax2, ep_pt[0], ep_pt[1], f"64 MB DRAM Lat · {ep_pt[1]:.2f}×", C_AMBER, y_text=3.15, x_text=15.38, fontsize=8.5)
-    add_endpoint_pill(ax2, ep_d3[0], ep_d3[1], f"D3D11 FPS · {ep_d3[1]:.2f}× ({d3d11_w4:.1f} ★)", C_TEAL, y_text=1.35, x_text=15.38, fontsize=8.5)
+    # Evenly spaced log-scale right-edge pills (ZERO overlap, wired directly to cpu_post_v050 + system_post_v050!)
+    add_endpoint_pill(ax2, ep_sys[0], ep_sys[1], f"Syscall (getpid) · {ep_sys[1]:.0f}× ({v5_getpid:.1f} ns ★)", C_CYAN, y_text=245.0, x_text=16.38, fontsize=8.3)
+    add_endpoint_pill(ax2, ep_pf[0], ep_pf[1], f"Page Fault 1T · {ep_pf[1]:.1f}×", C_EMERALD, y_text=102.0, x_text=16.38, fontsize=8.3)
+    add_endpoint_pill(ax2, ep_ev[0], ep_ev[1], f"IPC / EventFD 8T · {ep_ev[1]:.1f}×", C_VIOLET, y_text=43.0, x_text=16.38, fontsize=8.3)
+    add_endpoint_pill(ax2, ep_in[0], ep_in[1], f"D3D11 Launch · {ep_in[1]:.1f}× ({init_v5:.0f} ms)", C_ORANGE, y_text=17.5, x_text=16.38, fontsize=8.3)
+    add_endpoint_pill(ax2, ep_gl[0], ep_gl[1], f"GLES phong · {ep_gl[1]:.2f}× (off +7.9%)", C_ROSE, y_text=7.2, x_text=16.38, fontsize=8.3)
+    add_endpoint_pill(ax2, ep_pt[0], ep_pt[1], f"64 MB DRAM Lat · {ep_pt[1]:.2f}×", C_AMBER, y_text=3.15, x_text=16.38, fontsize=8.3)
+    add_endpoint_pill(ax2, ep_d3[0], ep_d3[1], f"D3D11 FPS · {ep_d3[1]:.2f}× ({d3d11_w4:.1f} ★)", C_TEAL, y_text=1.35, x_text=16.38, fontsize=8.3)
 
     # Clean inflection callouts inside bottom panel open whitespace
     ax2.annotate(
@@ -573,9 +588,9 @@ def generate_progression_chart() -> None:
     ax2.annotate(
         "EL3 SMC Bypass (C4-1):\n28.8 µs → 235 ns (122×)",
         xy=(6, syscall_mult[6]),
-        xytext=(6.25, 225.0),
+        xytext=(6.85, 185.0),
         color=TEXT_PRI,
-        fontsize=7.7,
+        fontsize=7.6,
         ha="center",
         va="center",
         bbox=ann_bbox,
@@ -585,9 +600,9 @@ def generate_progression_chart() -> None:
     ax2.annotate(
         "K1 Lean C3 Kernel:\ngetpid 235 → 136 ns (211×!)\nEventFD 47.3×",
         xy=(9, syscall_mult[9]),
-        xytext=(9.15, 245.0),
+        xytext=(10.25, 245.0),
         color=TEXT_PRI,
-        fontsize=7.7,
+        fontsize=7.6,
         ha="center",
         va="center",
         bbox=dict(boxstyle="round,pad=0.30,rounding_size=0.32", facecolor="#161B22", edgecolor=C_CYAN, linewidth=1.1, alpha=0.96),
@@ -603,24 +618,24 @@ def generate_progression_chart() -> None:
         facecolor="#0D1117",
         edgecolor=SPINE_COL,
         framealpha=0.94,
-        fontsize=7.1,
-        columnspacing=0.8,
-        handlelength=1.5,
+        fontsize=6.8,
+        columnspacing=0.7,
+        handlelength=1.4,
     )
     for txt in leg2.get_texts():
         txt.set_color(TEXT_PRI)
 
     ax2.set_xticks(xs)
-    ax2.set_xticklabels(milestone_labels, fontsize=5.7, color=TEXT_PRI, linespacing=1.14)
+    ax2.set_xticklabels(milestone_labels, fontsize=5.3, color=TEXT_PRI, linespacing=1.12)
     ax2.tick_params(axis="x", pad=7)
 
     fig.text(
         0.062,
         0.018,
-        "Sources: docs/benchmarks/cpu_{pre_baseline..post_w4}.json · system_post_{phase2b,m9,w4}.json · wave10_wsi_0013_and_zero_spin_matrix.md (2026-12-24): "
-        "3DMark 19,404 Bal ★ / 21,873 Gfx ★ / 19,204 Max / 13,910 Phys (pk 14,095), Mesa 26.3.2-w9-pgo 0013, Kernel 7.3.9 (13.5s boot).",
+        "Sources: docs/benchmarks/cpu_{pre_baseline..post_v050}.json · system_post_{phase2b,m9,w4,v050}.json · v0.5.0_four_pillars_ab_2027_01_01.md (2027-01-01): "
+        "Kernel 7.3.11, Mesa 26.3.3-lto 0015, DXVK 3.2.1, Dolphin 2612, Box64 v0.4.6 PGO (640.8 ms ★), 3DMark W10 19,404★ / v0.5 19,071 Bal (13,948 Phys).",
         color=TEXT_MUT,
-        fontsize=7.2,
+        fontsize=7.0,
         va="center",
         ha="left",
     )
@@ -656,32 +671,32 @@ def generate_system_workload_chart() -> None:
     # Use exact M7/M8 verified Box64 native FP32 parity (29.61 / 30.39 = 97.4%)
     box64_pct = 97.4
 
-    # Left panel data (top to bottom) — exact measured vkpeak 60.51 FP32 / 115.47 FP16 GFLOPS
+    # Left panel data (top to bottom) — exact measured vkpeak 60.51 FP32 / 115.47 FP16 GFLOPS + v0.5.0 Box64/Kernel
     silicon_items = [
-        ("KWin Direct Scanout Bypass\n(Mesa 26.3.2-w9 0004+0013+0014)", 100.0, "100.0%  (Vulkan + EGL A6XX_2D)", C_EMERALD),
-        ("Adreno 610 FP32 Compute\n(950 MHz · Turnip Mesa 26.3.2-w9)", fp32_pct, f"{fp32_pct:.1f}%  ({vk['fp32_scalar_gflops']:.2f} / 60.8 GF)", C_CYAN),
-        ("Box64 Clang-19 PGO Parity\n(641.8 ms ★ · x86-64 on 4× A73)", box64_pct, f"{box64_pct:.1f}%  (29.6 / 30.4 GF)", C_VIOLET),
-        ("Adreno 610 FP16 Compute\n(W9 PGO + SP=2 + FP16_FS=2)", fp16_pct, f"{fp16_pct:.1f}%  ({vk['fp16_vec4_gflops']:.2f} / 121.6 GF)", C_TEAL),
-        ("Cortex-A73 4× NEON FP32\n(2016 MHz · Kernel 7.3.9 K1)", 94.2, "94.2%  (30.4 / 32.3 GF)", C_BLUE),
+        ("KWin Direct Scanout Bypass\n(Mesa 26.3.3 0004+0013+0014)", 100.0, "100.0%  (Vulkan + EGL A6XX_2D)", C_EMERALD),
+        ("Adreno 610 FP32 Compute\n(950 MHz · Turnip Mesa 26.3.3 PGO)", fp32_pct, f"{fp32_pct:.1f}%  ({vk['fp32_scalar_gflops']:.2f} / 60.8 GF)", C_CYAN),
+        ("Box64 v0.4.6 PGO Parity\n(640.8 ms ★ · x86-64 on 4× A73)", box64_pct, f"{box64_pct:.1f}%  (28.5–29.6 / 30.4 GF)", C_VIOLET),
+        ("Adreno 610 FP16 Compute\n(PGO + SP=2 + 0015 FP16_FS=3)", fp16_pct, f"{fp16_pct:.1f}%  ({vk['fp16_vec4_gflops']:.2f} / 121.6 GF)", C_TEAL),
+        ("Cortex-A73 4× NEON FP32\n(2016 MHz · Kernel 7.3.11 K1)", 94.2, "94.2%  (30.0–30.4 / 32.3 GF)", C_BLUE),
         ("LPDDR4X-1804 Usable DRAM BW\n(1804 MHz BIMC · 4M DC ZVA)", 92.1, "92.1%  (13.30 / 14.44 GB/s)", C_AMBER),
     ]
 
-    # Right panel data (Verified Wave 10 WSI 0013 + Zero-Spin Matched Balanced vs Max Performance — 100% real live runs!)
+    # Right panel data (Verified Waves 10–14 + v0.5.0 Matched Balanced vs Max Performance — 100% real live runs!)
     BAR_CAP = 120.0
     workload_items = [
-        ("UZDoom 5.0.4 / OpenMW 0.51", 263.6, "263.6 / 177.1 FPS · Tier 1 ARM64 (0% x86)", C_CYAN, True),
+        ("UZDoom 5.0.4 / OpenMW 0.52", 263.6, "263.6 / 177.1 FPS · Tier 1 ARM64 (0% x86)", C_CYAN, True),
         ("Brotato / Slay the Spire (W10)", 61.01, "61.0/60.2 Bal · 60.2/65.2 Max · 59.3 1%L", C_CYAN, False),
         ("Steam .bind DRM (5/5 Locked!)", 60.15, "MM LC 60.2 · SA2 59.9 · PW 59.6 · FF7 30.4", C_VIOLET, False),
         ("Azahar 09 FP16 3DS 2× (RE Rev)", 60.14, "60.1 Bal (14% GPU) · 80.8 Max · BD 59.8", C_EMERALD, False),
-        ("1080p60 Venus DRM-PRIME (mpv)", 60.00, "60.0 FPS · 29% CPU · 0 drops · H264/HEVC/VP9", C_AMBER, False),
+        ("1080p60 Venus DRM-PRIME (7.1.6)", 60.00, "60.0 FPS · 29% CPU · 0 drops · H264/HEVC/VP9", C_AMBER, False),
         ("PS1 4× SwanStation (W10)", 59.96, "60.0 Bal / 59.9 Max (SD 0.00 ms ★, 0% KWin)", C_EMERALD, False),
         ("CrossCode (NW.js · W10)", 59.88, "59.9 Bal / 59.9 Max · 16.70 ms locked", C_TEAL, False),
-        ("Dolphin PGO Wii (FE Radiant W10)", 59.82, "59.8 Bal (0 RPM, 56.0 1%L) · 59.8 Max", C_EMERALD, False),
-        ("ARMSX2 3.0.4 PS2 (PGO+ext-tsp)", 59.78, "DC 1× 59.8 · 1.5× 50.6 · Dirge 42.3 ★", C_EMERALD, False),
-        ("FF VI PR (Narshe 540p · W10)", 58.67, "58.7 Bal (59.8 med, 12% PWM) · 58.9 Max ★", C_VIOLET, False),
-        ("Hatsune Miku (Denuvo · W12 0007)", 58.66, "57.6/60.6m Bal · 58.0/60.2m Max · 10ms Audio ★", C_VIOLET, False),
-        ("NFSU2 Recompiled (W11 EGL 0014)", 54.80, "51.7 Bal (-23.5% GPU) / 54.8 Max ★ · 30 Lock", C_CYAN, False),
-        ("Dolphin GC & PPSSPP 4× (W10)", 29.90, "WW 29.9 (29.2 1%L) · Diva 4× 29.9 (29.3 1%L)", C_EMERALD, False),
+        ("Dolphin 2612 Wii (FE Radiant)", 59.82, "59.8 Bal (0 RPM, 55.5 1%L) · 58.3 1%L Max ★", C_EMERALD, False),
+        ("ARMSX2 3.1 PS2 (+ DP-1 Panel)", 59.78, "DC 1× 59.8 · Dirge 42.3 · 0% A73/GPU Panel ★", C_EMERALD, False),
+        ("FF VI PR (Narshe · DXVK 3.2.1)", 58.67, "58.7 Bal (59.8 med) · 58.9 Max · +8% Wine 12", C_VIOLET, False),
+        ("Hatsune Miku (Denuvo · 251/251)", 58.66, "40.0 Tear-Free (0.01ms SD) · 58.0/60.2m Max ★", C_VIOLET, False),
+        ("NFSU2 Recompiled (EGL 0014)", 54.80, "51.7 Bal (-23.5% GPU) / 54.8 Max ★ · 30 Lock", C_CYAN, False),
+        ("Dolphin 2612 GC & PPSSPP 2.0.2", 29.90, "WW 29.9 (+10.1% uncap) · Diva 4× 29.9 (29.3 1%L)", C_EMERALD, False),
     ]
 
     fig, (axL, axR) = plt.subplots(
@@ -699,7 +714,7 @@ def generate_system_workload_chart() -> None:
     fig.text(
         0.132,
         0.935,
-        "Real-World Workload & Silicon Utilization Snapshot (SM6125 · Waves 10–12 Frontier)",
+        "Real-World Workload & Silicon Utilization Snapshot (SM6125 · v0.5.0 Stack)",
         color=TEXT_PRI,
         fontsize=16.4,
         fontweight="bold",
@@ -709,9 +724,9 @@ def generate_system_workload_chart() -> None:
     fig.text(
         0.032,
         0.882,
-        "Kernel 7.3.9 (11.3 s boot) · Mesa 0013+0014 · DXVK 0007 (Miku 60 FPS / 10ms audio ★) · 3DMark 19,404 Bal ★ · 0 Faults",
+        "Kernel 7.3.11 (74 CVEs patched) · Mesa 26.3.3 0015 · DXVK 3.2.1 · Dolphin 2612 · ARMSX2 3.1 + DP-1 GamePanels · 3DMark pk 19,404 ★ · 0 Faults",
         color=TEXT_SEC,
-        fontsize=8.6,
+        fontsize=8.3,
         va="center",
         ha="left",
     )
@@ -852,10 +867,10 @@ def generate_system_workload_chart() -> None:
     fig.text(
         0.032,
         0.022,
-        f"Sources: Wave 10 WSI 0013 & Zero-Spin Baseline (2026-12-24) · wave10_wsi_0013_and_zero_spin_matrix.md · game_compatibility_dataset.json "
-        f"(vkpeak 60.51 FP32 / 115.47 FP16 GF · 13.30 GB/s 4M DC ZVA · 3DMark 19,404 Bal ★ / 21,873 Gfx ★ / 19,204 Max) · 0 faults · 23/23 PASS.",
+        "Sources: v0.5.0 Stack (2027-01-01) · v0.5.0_four_pillars_ab_2027_01_01.md · cpu_post_v050.json · system_post_v050.json · game_compatibility_dataset.json "
+        "(vkpeak 60.51 FP32 / 115.47 FP16 GF · 13.30 GB/s 4M DC ZVA · 3DMark W10 19,404★ / v0.5 19,071) · 0 faults · 23/23 & 52/52 PASS.",
         color=TEXT_MUT,
-        fontsize=7.2,
+        fontsize=7.0,
         va="center",
         ha="left",
     )

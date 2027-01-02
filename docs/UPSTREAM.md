@@ -1,7 +1,7 @@
 # Upstream position
 
 > [!NOTE]
-> **Updated `2026-12-13` (Waves 1–3):** DuoLinux now runs Lean `K1` kernel **`7.3.8-nf-va48-a73`** (`123` patches in [`kernel/patches/7.3.8/`](../kernel/patches/7.3.8/README.md)), Clang IR PGO **`Mesa 26.3.2`** (`patches/mesa/0001..0009`), **`FEX-2612.1`** (`patches/fex/0001..0009`), **`DXVK 2.7.1`** (`patches/dxvk/0001..0006`), **`vkd3d-proton v3.2`** (`patches/vkd3d-proton/0001`), **`InputPlumber v0.86.0`** (`patches/inputplumber/0001..0005`), and **`hexagonrpcd`** (`patches/hexagonrpcd/0001`). **11 cleanly separated submission bundles** (`01`–`11`) are staged under [`patches/upstream-ready/`](../patches/upstream-ready/README.md).
+> **Updated `2027-01-02` (`v0.5.0`):** DuoLinux runs Lean `K1` kernel **`7.3.11-nf-va48-a73`** (`121` patches, Debian 13 `trixie-security` enabled), Clang-21 IR PGO **`Mesa 26.3.3-lto`** (`patches/mesa/0001..0015`), **`DXVK 3.2.1`** (`patches/dxvk-3.2.1/0001..0009`), **`Dolphin 2612`** (`patches/dolphin/01-dolphin-2612-duolinux-a610-suite.patch`), **`ARMSX2 3.1`** (`patches/armsx2/07-armsx2-3.1-duo-dp1-gamepanels-shm.patch`), **`FEX-2612.1`** (`patches/fex/0001..0013`), **`Box64 v0.4.6`** PGO, **`PPSSPP v2.0.2`**, **`vkd3d-proton v3.2`** (`patches/vkd3d-proton/0001`), **`FFmpeg-Venus 7.1.6`**, **`InputPlumber v0.86.1`** (`patches/inputplumber/0001..0005`), opt-in **`Wine 12.0-rc3`** (`patches/wine/01..05-*-wine12.patch`), and **`hexagonrpcd`** (`patches/hexagonrpcd/0001`). **11 cleanly separated submission bundles** (`01`–`11`) are staged under [`patches/upstream-ready/`](../patches/upstream-ready/README.md).
 
 What could be contributed, who to, and what not to bother with. Originally written after
 the 7.2.11 port; the full series is published in `kernel/patches/7.2.11/`.

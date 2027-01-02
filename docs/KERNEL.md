@@ -1,6 +1,22 @@
 # Kernel
 
-## Current Production: Lean `K1` `7.3.8-nf-va48-a73` (`2026-12-12`, Wave 2/3 OSS Integration)
+## Current Production: Lean `K1` `7.3.11-nf-va48-a73` (`2027-01-01`, `v0.4.0` / `v0.5.0`)
+
+Production DuoLinux runs the custom-compiled Lean `K1` kernel **`7.3.11-nf-va48-a73`** — cleanly rebased onto stable **`linux-7.3.11`** (`toolkit/kernel/build-a73-kernel.sh --lean-c3`) with **Clang `21.1.8` ThinLTO**, **`VA_BITS=48`**, `NR_CPUS=8`, `NUMA=n`, `KVM=n`, zero stack canaries (`CONFIG_STACKPROTECTOR=n`), `0` dead `paciasp` NOPs, built-in `CONFIG_QCOM_PD_MAPPER=y` & `CONFIG_QCOM_FASTRPC=y`, and **`121` patches** (`0100`/`0101` from the `7.3.8`/`7.3.9` series already upstreamed in `7.3.11`, `0` DTB diff vs `7.3.9`, `298` merged-`/usr` `.ko` modules, `tainted=0`):
+
+| Item | Production Value (`7.3.11-nf-va48-a73`, `2027-01-01`) |
+|---|---|
+| Kernel | **`7.3.11-nf-va48-a73`** (`Clang 21.1.8 ThinLTO`, `KCFLAGS="-mtune=cortex-a73"`, `VA_BITS=48`, `paciasp_count=0`, `QCOM_PD_MAPPER=y`, `QCOM_FASTRPC=y`, `298` merged-`/usr` `.ko` modules, `tainted=0`) |
+| Patch series | **`121` clean patches**: full SM6125/Duo Lite display, audio, Venus, interconnect, charger, and ADSP FastRPC IMU stack rebased cleanly onto `7.3.11` (`0100`/`0101` dropped as upstreamed), including unity Q6ASM audio (`0x10c68/0x2000`), DPU `0.00 IRQ/s`, BWMONv4 `zone1_thres_count=3`, `DP-1 8 bpc` + `gpio100` HPD, `tsens0 uplow GIC_SPI 275`, Venus `460 MHz` + V4L2/HFI fixes, and `0123` ADSP FastRPC (`compute-cb@3` `0x43`/`0x44`) |
+| Device tree | **`sm6125-retroid-pocket-duo-lite-73-fastrpc.dtb`** — **`603` nodes** (`0` DTB diff vs `7.3.9`, natural CPU order `cpu@0..3, cpu@100..103`, `C51` caches, `C52` 4-OPP bwmon, stock `950 MHz` GPU OPPs, zero phandle renumbering) |
+| Verified gates & metrics | **`getpid()` `136.45 ns`** (`211×` vs baseline, [`cpu_post_v050.json`](benchmarks/cpu_post_v050.json)), **`11.3 s` cold boot**, **Q6DSP `0` stalls / `0` xruns**, **live 9-axis `QMI8658`+`QMC6308` IMU**, **`23/23` health & `52/52` persistence PASS** |
+| Initrd & rollback | External initrd contains **no modules** (all boot-critical drivers remain `=y`); atomic `.bak-739` / `.bak-738` / `.bak-7211-p3` rollbacks preserved on FAT/rootfs |
+
+See [benchmarks/upstream_upgrade_2027_01_01.md](benchmarks/upstream_upgrade_2027_01_01.md) and [benchmarks/v0.5.0_four_pillars_ab_2027_01_01.md](benchmarks/v0.5.0_four_pillars_ab_2027_01_01.md) for the `7.3.11` verification and `cpu_post_v050.json` results.
+
+---
+
+## Previous 7.3 Milestone: Lean `K1` `7.3.8-nf-va48-a73` (`2026-12-12`, Wave 2/3 OSS Integration)
 
 Production DuoLinux runs the custom-compiled Lean `K1` kernel **`7.3.8-nf-va48-a73`** — cleanly rebased onto stable **`linux-7.3.8`** (`toolkit/kernel/build-a73-kernel.sh --series 7.3.8 --lean-c3`) with **Clang `21.1.8` ThinLTO**, **`VA_BITS=48`**, `NR_CPUS=8`, `NUMA=n`, `KVM=n`, zero stack canaries (`CONFIG_STACKPROTECTOR=n`), `0` dead `paciasp` NOPs, built-in `CONFIG_QCOM_PD_MAPPER=y` & `CONFIG_QCOM_FASTRPC=y`, and **`123` patches** (`0001..0123` under [`kernel/patches/7.3.8/`](../kernel/patches/7.3.8/README.md); `7.2.11-nf-va48-a73-p3` remains archived under [`kernel/patches/7.2.11/`](../kernel/patches/7.2.11/README.md) as an intact fallback):
 
