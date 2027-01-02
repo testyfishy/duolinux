@@ -1,0 +1,174 @@
+{
+  "schema_version": 2,
+  "label": "system_post_v050",
+  "captured_utc": "2027-01-02T00:26:33Z",
+  "device": "Retroid Pocket Duo Lite (Qualcomm SM6125, 4x Cortex-A73 + 4x Cortex-A53, Adreno 610, 5.3 GiB RAM)",
+  "stack": {
+    "kernel": "Linux duo 7.3.11-nf-va48-a73 aarch64 GNU/Linux",
+    "tainted": 0,
+    "mesa": "Mesa 26.3.3-lto (/opt/mesa-a610, Clang-21 ThinLTO + PGO + 0001..0015)",
+    "dxvk": "DXVK 3.2.1 (/opt/duosteam/dxvk-3.2.1, ARM64EC + x32, 0001..0009, dxbc-spirv DRS + Adreno 610 storageBuffer8BitAccess unlock)",
+    "wine_default": "Wine 11.16 Hangover (/usr/bin/wine)",
+    "wine_opt_in": "Wine 12.0-rc3 (/opt/wine-12.0/, ARM64EC + ARM64X + WOW64 + /dev/ntsync + 01..05)",
+    "fex": "FEX-2612.1 0001..0013",
+    "box64": "Box64 v0.4.6 (Clang-19 ThinLTO + PGO)",
+    "emulators": "Dolphin 2612 (Clang-19 ThinLTO + PGO + ext-tsp), ARMSX2 3.1 + native DP-1 duo-ps2-panel, Azahar 219d743+09, PPSSPP v2.0.2, RetroArch v1.22.2",
+    "dmesg_faults_delta": 0
+  },
+  "threedmark_ice_storm_native_wayland": {
+    "balanced": {
+      "overall_score": 19071,
+      "graphics_score": 21307,
+      "physics_score": 13948,
+      "gt1_fps": 89.22,
+      "gt2_fps": 96.33,
+      "physics_fps": 44.28,
+      "faults": 0
+    },
+    "max": {
+      "overall_score": 18798,
+      "graphics_score": 21059,
+      "physics_score": 13665,
+      "gt1_fps": 87.13,
+      "gt2_fps": 96.47,
+      "physics_fps": 43.38,
+      "combined_warm_peak": {
+        "overall_score": 19080,
+        "graphics_score": 21461,
+        "physics_score": 13744,
+        "gt1_fps": 90.10,
+        "gt2_fps": 96.76
+      },
+      "faults": 0
+    },
+    "legacy_xwayland_windowed_balanced": {
+      "overall_score": 18110,
+      "graphics_score": 19898,
+      "physics_score": 13779,
+      "gt1_fps": 83.18,
+      "gt2_fps": 90.13,
+      "physics_fps": 43.74,
+      "faults": 0
+    }
+  },
+  "dxvk_321_duobench_1280x720": {
+    "duobench_d3d11_x64_10p": {
+      "balanced": {
+        "init_ms": 323.10,
+        "avg_fps": 22.94,
+        "avg_ms": 43.59,
+        "p50_ms": 42.54,
+        "p99_ms": 89.01,
+        "faults": 0
+      },
+      "max": {
+        "init_ms": 713.40,
+        "avg_fps": 23.47,
+        "avg_ms": 42.60,
+        "p50_ms": 42.56,
+        "p99_ms": 42.97,
+        "faults": 0
+      }
+    },
+    "duobench_d3d11_x64_12p": {
+      "balanced": {
+        "init_ms": 777.92,
+        "avg_fps": 19.80,
+        "avg_ms": 50.50,
+        "p50_ms": 50.46,
+        "p99_ms": 51.04,
+        "faults": 0
+      },
+      "max": {
+        "init_ms": 717.10,
+        "avg_fps": 19.80,
+        "avg_ms": 50.50,
+        "p50_ms": 50.48,
+        "p99_ms": 50.84,
+        "faults": 0
+      }
+    },
+    "duobench_d3d9_x64_24p": {
+      "balanced": {
+        "init_ms": 701.86,
+        "avg_fps": 7.18,
+        "avg_ms": 139.20,
+        "p50_ms": 138.82,
+        "p99_ms": 149.08,
+        "faults": 0
+      },
+      "max": {
+        "init_ms": 648.80,
+        "avg_fps": 7.16,
+        "avg_ms": 139.57,
+        "p50_ms": 139.17,
+        "p99_ms": 148.32,
+        "faults": 0
+      }
+    },
+    "duobench_d3d9_x86_24p": {
+      "balanced": {
+        "init_ms": 983.58,
+        "avg_fps": 7.16,
+        "avg_ms": 139.75,
+        "p50_ms": 139.50,
+        "p99_ms": 148.50,
+        "faults": 0
+      },
+      "max": {
+        "init_ms": 982.92,
+        "avg_fps": 7.16,
+        "avg_ms": 139.67,
+        "p50_ms": 139.75,
+        "p99_ms": 148.25,
+        "faults": 0
+      }
+    }
+  },
+  "cpu_jit_duobench_s1": {
+    "duobench_cpu_x64_fex2612": {
+      "balanced": {
+        "median_ms": 802.09,
+        "min_ms": 739.62,
+        "runs_ms": [739.62, 803.88, 802.09],
+        "checksum": "a341c1f8_630eeb08_1089.728"
+      },
+      "max": {
+        "median_ms": 783.33,
+        "min_ms": 758.83,
+        "runs_ms": [784.94, 758.83, 783.33],
+        "checksum": "a341c1f8_630eeb08_1089.728"
+      }
+    },
+    "duobench_cpu_elf_x64_box64_046_pgo": {
+      "balanced": {
+        "median_ms": 649.13,
+        "min_ms": 647.62,
+        "score_peak": 154.4,
+        "runs_ms": [652.65, 649.13, 647.62],
+        "checksum": "a341c1f8_630eeb08_1089.728"
+      },
+      "max": {
+        "median_ms": 642.60,
+        "min_ms": 640.76,
+        "score_peak": 156.1,
+        "runs_ms": [642.90, 642.60, 640.76],
+        "checksum": "a341c1f8_630eeb08_1089.728"
+      }
+    },
+    "duobench_cpu_x86_fex2612": {
+      "balanced": {
+        "median_ms": 781.27,
+        "min_ms": 780.35,
+        "runs_ms": [780.35, 848.21, 781.27],
+        "checksum": "a341c1f8_630eeb08_1089.715"
+      },
+      "max": {
+        "median_ms": 759.92,
+        "min_ms": 734.57,
+        "runs_ms": [734.57, 780.44, 759.92],
+        "checksum": "a341c1f8_630eeb08_1089.715"
+      }
+    }
+  }
+}
